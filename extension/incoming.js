@@ -1,4 +1,4 @@
-// 只翻译当前单聊中出现在屏幕上的正文。网页侧只确认方向，不提供待译文字。
+// 只翻译当前单聊中出现在屏幕上的正文：客户的来信和自己发出的消息都翻。网页侧只核对方向，不提供待译文字。
 (() => {
   const ROW = '#main [data-id]';
   const BODY = '[data-pre-plain-text] span.selectable-text, [data-pre-plain-text] [data-testid="selectable-text"]';
@@ -8,7 +8,7 @@
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.className = 'v2ti-toggle';
-  toggle.title = '来信译中（圆点绿色＝开）。开启时，屏幕上可见的单聊外文来信会交给 OpenAI 翻译，使用 ChatGPT 额度。点击切换。';
+  toggle.title = '译中（圆点绿色＝开）。开启时，单聊里客户的外文来信和你发出的外文消息，都会交给 OpenAI 翻成中文，使用 ChatGPT 额度。点击切换。';
   toggle.addEventListener('click', async e => {
     e.preventDefault();
     e.stopPropagation();
@@ -40,13 +40,15 @@
     return !/(?:verification code|one.time (?:code|password)|验证码|\bOTP\b)/i.test(text);
   }
   function message(row) {
-    if (!row.dataset.id || row.dataset.id.startsWith('true_') || row.matches('.message-out') ||
-        row.querySelector('.message-out,[data-icon="tail-out"],[data-testid="ptt_audio_body"]')) return;
+    if (!row.dataset.id || row.querySelector('[data-testid="ptt_audio_body"]')) return;
+    // 自己发出的消息（团队版也翻译）。方向再交给网页侧按消息记录核对一次。
+    const out = row.dataset.id.startsWith('true_') || row.matches('.message-out') ||
+      Boolean(row.querySelector('.message-out,[data-icon="tail-out"]'));
     const node = [...row.querySelectorAll(BODY)].find(n => !n.closest(QUOTE));
     if (!node) return;
     const text = node.innerText.trim();
     if (!text || !needsTranslation(text)) return;
-    return { node, text, anchor: node.closest('[data-pre-plain-text]') };
+    return { node, text, out, anchor: node.closest('[data-pre-plain-text]') };
   }
   function current(s) {
     return enabled && s.row.isConnected && states.get(s.row) === s &&
@@ -68,7 +70,7 @@
     box.className = 'v2ti-zh';
     box.dir = 'ltr';
     box.translate = false;
-    box.title = 'ChatGPT · 中文译文';
+    box.title = s.out ? 'ChatGPT · 你发出的这条消息的中文译文' : 'ChatGPT · 中文译文';
     if (s.error) {
       const retry = document.createElement('button');
       retry.type = 'button';
@@ -105,7 +107,7 @@
     };
     const timeout = setTimeout(complete, 2500);
     probes.set(token, { id: s.id, complete });
-    window.postMessage({ src: 'v2t-content', type: 'direction', id: s.id, token }, location.origin);
+    window.postMessage({ src: 'v2t-content', type: 'direction', id: s.id, out: s.out, token }, location.origin);
   }
   window.addEventListener('message', e => {
     if (e.source !== window || e.origin !== location.origin || e.data?.src !== 'v2t-inject') return;
@@ -143,7 +145,7 @@
         states.delete(row);
       }
     }
-    // 从最新来信开始，不为已滚走或已切换的会话排队。
+    // 从最新消息开始，不为已滚走或已切换的会话排队。
     for (const row of [...document.querySelectorAll(ROW)].reverse()) {
       let s = states.get(row);
       if (!s) {
