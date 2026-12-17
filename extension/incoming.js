@@ -9,10 +9,16 @@
   toggle.type = 'button';
   toggle.className = 'v2ti-toggle';
   toggle.title = '来信译中（圆点绿色＝开）。开启时，屏幕上可见的单聊外文来信会交给 OpenAI 翻译，使用 ChatGPT 额度。点击切换。';
-  toggle.addEventListener('click', e => {
+  toggle.addEventListener('click', async e => {
     e.preventDefault();
     e.stopPropagation();
-    if (e.isTrusted) chrome.storage.local.set({ autoIncoming: !enabled });
+    if (!e.isTrusted) return;
+    if (!enabled) {
+      // 还没连接 ChatGPT：不开启，直接打开登录页
+      const account = await chrome.runtime.sendMessage({ type: 'account' }).catch(() => null);
+      if (account && !account.ready) return chrome.runtime.sendMessage({ type: 'settings' }).catch(() => {});
+    }
+    chrome.storage.local.set({ autoIncoming: !enabled });
   });
   function setEnabled(on) {
     enabled = on;

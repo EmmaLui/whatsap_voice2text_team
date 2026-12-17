@@ -2,13 +2,36 @@ importScripts('album-worker.js');
 // 只做短请求。语音上传一次，后续由聊天页面按任务编号查询。
 const SERVER = 'http://127.0.0.1:8765';
 const JOB_ID = /^[a-f0-9]{32}$/;
-const openSettings = () => chrome.tabs.create({ url: SERVER + '/settings' });
-chrome.action.onClicked.addListener(openSettings);
+// 先打开插件自带的引导页：本机服务在运行就跳到 ChatGPT 登录页，没运行就说明怎么装
+const openSettings = (first = false) =>
+  chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html' + (first ? '?first=1' : '')) });
+chrome.action.onClicked.addListener(() => openSettings());
+// 第一次装好插件：提示连接自己的 ChatGPT 账号
+chrome.runtime.onInstalled.addListener(({ reason }) => { if (reason === 'install') openSettings(true); });
+
+// 只告诉页面「服务在不在、ChatGPT 能不能用」，不传账号名
+async function v2tAccount() {
+  try {
+    const response = await fetch(SERVER + '/account', {
+      headers: { 'X-V2T': '1' }, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000)
+    });
+    if (!response.ok) return { service: true, ready: false };
+    const account = await response.json();
+    const current = (account.profiles || []).find(item => item.id === account.active);
+    return { service: true, ready: Boolean(current?.connected && current.sharing && !current.reconnect) };
+  } catch {
+    return { service: false, ready: false };
+  }
+}
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (sender.origin !== 'https://web.whatsapp.com') return;
   if (msg?.type === 'settings') {
     openSettings().then(() => reply({ ok: true }), () => reply({ ok: false }));
+    return true;
+  }
+  if (msg?.type === 'account') {
+    v2tAccount().then(reply);
     return true;
   }
   if (!['transcribe', 'enhance', 'draft', 'incoming', 'poll'].includes(msg?.type)) return;
