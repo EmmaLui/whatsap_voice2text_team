@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <title>ChatGPT 翻译 · WhatsApp 语音转文字</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f7f5;
+      --paper: #fff;
+      --ink: #182725;
+      --muted: #52635f;
+      --line: #dce4e0;
+      --accent: #006b54;
+      --mint: #e1f5ec;
+      --warn: #a12d27;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111918;
+        --paper: #1b2726;
+        --ink: #f1f7f5;
+        --muted: #b6c6c2;
+        --line: #384a47;
+        --accent: #77e1bd;
+        --mint: #183e34;
+        --warn: #ffa7a1;
+      }
+    }
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--bg);
+      font: 15px/1.65 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+      overflow-wrap: anywhere;
+    }
+    main { width: min(560px, 100% - 32px); margin: clamp(28px, 9vh, 100px) auto 36px }
+    header, .row, footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+    header { color: var(--accent); font-weight: 650; gap: 8px; margin-bottom: 18px }
+    .row { justify-content: space-between }
+    h1, h2, p { margin: 0 }
+    h1 { font-size: 28px; line-height: 1.3; letter-spacing: -.6px }
+    h2 { font-size: 19px }
+    p { color: var(--muted); margin-top: 10px }
+    section, dialog {
+      padding: clamp(20px, 5vw, 30px);
+      background: var(--paper);
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      box-shadow: 0 5px 18px #112e2410;
+    }
+    section { margin: 24px 0 20px }
+    #status { padding: 3px 10px; background: var(--bg); color: var(--muted); border-radius: 20px; font-size: 13px }
+    #status.ready { background: var(--mint); color: var(--accent) }
+    #notice { color: var(--accent); background: var(--mint); padding: 10px 14px; border-radius: 10px }
+    .error { color: var(--warn) }
+    .error:empty, #notice:empty { display: none }
+    a, button { color: var(--accent) }
+    a { text-underline-offset: 3px }
+    button, select { font: inherit; cursor: pointer; min-height: 40px; max-width: 100% }
+    button { font-weight: 600; background: transparent; border: 0; padding: 0 }
+    button:hover { text-decoration: underline; text-underline-offset: 3px }
+    :disabled { opacity: .55; cursor: wait }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
+    select {
+      color: var(--ink);
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 8px 12px;
+      width: 100%;
+      text-overflow: ellipsis;
+    }
+    #accounts { margin-bottom: 16px }
+    #accounts .row { font-size: 14px; font-weight: 600 }
+    #plan { margin-top: 0; color: var(--ink); font-weight: 600 }
+    #details { margin-top: 6px; font-size: 14px }
+    .primary {
+      background: #000;
+      color: #fff;
+      font: 600 16px/1.4 system-ui, sans-serif;
+      border: 1px solid #ffffff38;
+      border-radius: 24px;
+      min-height: 48px;
+      padding: 10px 20px;
+      width: 100%;
+      margin-top: 20px;
+    }
+    .primary:hover { background: #222; text-decoration: none }
+    .actions { margin-top: 12px; min-height: 40px; font-size: 14px }
+    #disconnect { color: var(--warn); font-weight: 500 }
+    aside { padding-top: 18px; margin-top: 12px; border-top: 1px solid var(--line); font-size: 14px }
+    aside p { margin-top: 4px }
+    footer { justify-content: center; font-size: 13px; gap: 6px 20px }
+    footer a { color: var(--muted) }
+    dialog { width: min(410px, 100% - 32px) }
+    dialog::backdrop { background: #0c201e66 }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+        <path d="M3 10v4m4.5-8v12M12 3v18m4.5-13v8m4.5-6v4"/>
+      </svg>
+      WhatsApp 语音转文字
+    </header>
+    <div class="row">
+      <h1>ChatGPT 翻译</h1>
+      <span id="status" role="status">正在读取账号…</span>
+    </div>
+    <p>开启「来信译中」后，ChatGPT 会自动翻译屏幕上可见的单聊外文来信。语音由本机转写、Google 翻译，也可点「用 ChatGPT 翻译」。输入框上方还能把草稿译成英文、法语，或用原语言润色。</p>
+    <p id="notice" role="status"></p>
+    <p id="error" class="error" role="alert"></p>
+    <button id="retry" hidden>重新加载</button>
+    <section aria-label="ChatGPT 账号设置">
+      <div id="accounts" hidden>
+        <div class="row">
+          <label for="profiles">当前账号</label>
+          <button id="add">添加账号</button>
+        </div>
+        <select id="profiles"></select>
+      </div>
+      <p id="plan"></p>
+      <p id="details"></p>
+      <form id="connect" method="post" action="/connect" hidden>
+        <input type="hidden" id="profile" name="profile" value="">
+        <button class="primary" type="submit">Continue with ChatGPT</button>
+      </form>
+      <div class="row actions">
+        <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">管理 ChatGPT 额度</a>
+        <button id="disconnect" hidden>断开连接</button>
+        <button id="cancel" hidden>取消添加</button>
+      </div>
+      <aside>
+        <strong>哪些内容会发给 OpenAI？</strong>
+        <p>「来信译中」独立运行，会逐条提交可见的单聊外文来信正文，包括已有聊天和上翻查看的历史消息。手动翻译或润色时提交所选语音的转写文字或本次草稿。不会附加联系人字段、聊天列表或音频。正文可能包含个人信息。</p>
+      </aside>
+    </section>
+    <footer>
+      <a href="https://openai.com/policies/sign-in-with-chatgpt-terms/" target="_blank" rel="noopener noreferrer">使用 ChatGPT 登录的条款</a>
+      <a href="https://openai.com/policies/privacy-policy/" target="_blank" rel="noopener noreferrer">OpenAI 隐私政策</a>
+    </footer>
+    <noscript>请启用 JavaScript 以管理账号。</noscript>
+  </main>
+  <dialog id="welcome" aria-labelledby="title" aria-describedby="usage">
+    <h2 id="title">正在使用 ChatGPT 套餐</h2>
+    <p id="usage">使用 ChatGPT 翻译或润色会消耗当前账号的套餐额度或可用点数。你可以在 ChatGPT 设置中<a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">查看和管理额度</a>。</p>
+    <p id="welcomeError" class="error" role="alert"></p>
+    <button class="primary" id="gotIt" autofocus>知道了</button>
+  </dialog>
+  <script>
+    "use strict";
+    const el = id => document.getElementById(id);
+    let account, busy = false;
+
+    function lock(value) {
+      busy = value;
+      document.querySelectorAll("select, button").forEach(control => { control.disabled = value; });
+    }
+
+    function render(adding = false) {
+      const profiles = account.profiles;
+      const current = profiles.find(item => item.id === account.active);
+      const ready = current?.connected && current.sharing && !current.reconnect;
+      el("status").textContent = ready ? "已启用" : current?.connected ? "待授权" : "未连接";
+      el("status").classList.toggle("ready", Boolean(ready));
+      el("notice").textContent = account.notice || "";
+      el("accounts").hidden = adding || !profiles.length;
+      const options = profiles.map(item => new Option(item.label, item.id));
+      if (!current) {
+        const placeholder = new Option("选择已保存的账号", "");
+        placeholder.disabled = true;
+        options.unshift(placeholder);
+      }
+      el("profiles").replaceChildren(...options);
+      el("profiles").value = current?.id || "";
+      el("profile").value = adding ? "" : current?.id || "";
+      el("cancel").hidden = !adding;
+      el("disconnect").hidden = adding || !current?.connected;
+      el("connect").hidden = false;
+      const renew = !adding && current?.connected && current.sharing;
+      el("connect").querySelector("button").textContent = renew ? "重新连接 ChatGPT" : "Continue with ChatGPT";
+      el("connect").querySelector("button").classList.toggle("primary", !ready || adding);
+      if (adding || !current?.connected) {
+        el("plan").textContent = adding ? "添加 ChatGPT 账号" : "连接 ChatGPT 账号";
+        el("details").textContent = "前往 OpenAI 登录，允许插件使用你的 ChatGPT 套餐。翻译和润色会消耗套餐额度或可用点数。";
+      } else if (current.reconnect) {
+        el("plan").textContent = "上次登录验证失败";
+        el("details").textContent = "请用原账号重新连接，完成后回到 WhatsApp 重试。无需断开或删除账号。";
+      } else if (!ready) {
+        el("plan").textContent = "需要授权使用 ChatGPT 套餐";
+        el("details").textContent = "你已登录，但尚未授权使用套餐额度。请再次登录并允许使用额度，才能用 ChatGPT 翻译。";
+      } else {
+        el("plan").textContent = "正在使用 ChatGPT 套餐";
+        el("details").textContent = "翻译和润色会消耗套餐额度或可用点数。可在 WhatsApp 输入框上方暂停「译中」。";
+      }
+      if (ready && account.welcome && !el("welcome").open) el("welcome").showModal();
+    }
+
+    async function request(path, profile) {
+      const init = { headers: { "X-V2T": "1" }, cache: "no-store", signal: AbortSignal.timeout(30000) };
+      if (profile !== undefined) {
+        init.method = "POST";
+        init.headers["Content-Type"] = "application/json";
+        init.body = JSON.stringify({ profile });
+      }
+      const response = await fetch(path, init);
+      const data = await response.json();
+      if (data.error) throw new Error(data.error);
+      if (!response.ok || (init.method && !data.ok)) throw new Error("操作失败，请稍后重试。");
+      return data;
+    }
+
+    async function refresh(action, profile) {
+      if (busy) return;
+      lock(true);
+      el("error").textContent = el("welcomeError").textContent = "";
+      el("retry").hidden = true;
+      try {
+        if (action) await request(action, profile);
+        if (action === "/welcome") el("welcome").close();
+        account = await request("/account");
+        render();
+      } catch (err) {
+        const inDialog = el("welcome").open;
+        el(inDialog ? "welcomeError" : "error").textContent = err.name === "Error" ? err.message : "无法连接本机服务，请稍后重试。";
+        if (account) el("profiles").value = account.active || "";
+        else el("status").textContent = "无法读取账号";
+        el("retry").hidden = inDialog;
+      } finally {
+        lock(false);
+      }
+    }
+
+    el("profiles").addEventListener("change", event => refresh("/select", event.target.value));
+    el("retry").addEventListener("click", () => refresh());
+    el("add").addEventListener("click", () => render(true));
+    el("cancel").addEventListener("click", () => render());
+    el("disconnect").addEventListener("click", () => {
+      if (confirm("断开当前账号的连接？插件会请求撤销授权并清除本机登录凭证，保留账号名称以便下次登录。")) {
+        refresh("/disconnect", account.active);
+      }
+    });
+    el("connect").addEventListener("submit", event => {
+      if (busy) event.preventDefault();
+      else lock(true);
+    });
+    el("gotIt").addEventListener("click", () => refresh("/welcome", account.active));
+    el("welcome").addEventListener("cancel", event => {
+      event.preventDefault();
+      refresh("/welcome", account.active);
+    });
+    window.addEventListener("pageshow", event => {
+      if (event.persisted) {
+        lock(false);
+        refresh();
+      }
+    });
+    refresh();
+  </script>
+</body>
+</html>

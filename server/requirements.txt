@@ -1,0 +1,7 @@
+# 本机服务依赖。由 install.sh 安装到项目里的 .venv。
+faster-whisper>=1.1,<2
+requests>=2.31
+PyJWT[crypto]>=2.8
+# 图库缩略图和 HEIC（苹果手机照片）转换
+pillow>=10
+pillow-heif>=0.16

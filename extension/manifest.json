@@ -1,0 +1,51 @@
+{
+  "manifest_version": 3,
+  "name": "WhatsApp 语音转文字",
+  "version": "1.0.0",
+  "description": "在 WhatsApp 网页版里自动把语音转成文字，翻译来信和草稿，显示客户当地时间，图库一键发图。需要本机服务配合。",
+  "action": {
+    "default_title": "WhatsApp 语音转文字 · 登录与设置"
+  },
+  "permissions": [
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8765/*",
+    "https://web.whatsapp.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://web.whatsapp.com/*"
+      ],
+      "js": [
+        "inject.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://web.whatsapp.com/*"
+      ],
+      "js": [
+        "jobs.js",
+        "content.js",
+        "draft.js",
+        "localtime.js",
+        "incoming.js",
+        "album.js"
+      ],
+      "css": [
+        "style.css",
+        "draft.css",
+        "album.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+# Windows 脚本保持 CRLF 换行和原样编码；Mac 脚本保持 LF
+*.bat -text
+*.cmd -text
+*.ps1 -text
+*.sh text eol=lf

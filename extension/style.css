@@ -1,0 +1,79 @@
+.v2t-box {
+  flex-basis: 100%;
+  box-sizing: border-box;
+  width: min(500px, 81%);
+  margin: 5px 0 8px 6.5%;
+  padding: 9px 13px;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 1.5;
+  background: var(--incoming-background, #fff);
+  color: var(--primary-strong, #172724);
+  border-inline-start: 3px solid #008f72;
+  box-shadow: 0 1px 1px #0002;
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.v2t-orig { opacity: .8; font-size: 13px; }
+.v2t-zh { margin-top: 6px; font-weight: 500; }
+.v2t-status { opacity: .78; }
+.v2t-error { color: var(--danger, #b23c24); }
+.v2t-box button {
+  display: inline-block;
+  cursor: pointer;
+  font: inherit;
+  color: var(--link, #008267);
+  margin-top: 4px;
+  text-decoration: underline;
+}
+.v2t-actions {
+  display: flex;
+  gap: 5px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 6px;
+  font-size: 12.5px;
+}
+.v2t-actions span { opacity: .7; }
+.v2t-actions button { margin: 0; text-decoration: none; }
+.v2t-actions button:hover, .v2t-actions button:focus-visible { text-decoration: underline; }
+
+.v2ti-zh {
+  display:block;
+  clear:both;
+  min-width:136px;
+  margin:5px 0 2px;
+  padding:5px 0 0;
+  border-top:1px solid #00826738;
+  color:var(--primary-strong,#142f29);
+  font: 14px/1.48 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  white-space:pre-wrap;
+  user-select:text;
+  text-align:left;
+  overflow-wrap:anywhere;
+}
+/* WhatsApp 把时间固定在气泡末尾。给译文最后一行留出时间和编辑标记的位置。 */
+.v2ti-zh::after {
+  content:"";
+  display:inline-block;
+  width:74px;
+  height:1px;
+}
+.v2ti-zh::before {
+  content:"译";
+  display:inline-block;
+  margin-inline-end:6px;
+  padding:0 4px;
+  border-radius:4px;
+  font-size:11px;
+  line-height:17px;
+  vertical-align:1px;
+  background:#00826717;
+  color:var(--link,#007659);
+}
+.v2ti-wait,.v2ti-zh button {font-size:12px;color:var(--secondary,#597369)}
+.v2ti-zh button {cursor:pointer;text-decoration:underline}
+.v2td-bar button.v2ti-toggle {color:var(--muted);margin-left:5px}
+.v2td-bar button.v2ti-toggle[aria-pressed="true"] {background:var(--tint);color:var(--brand)}

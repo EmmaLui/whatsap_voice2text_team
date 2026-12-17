@@ -1,0 +1,78 @@
+/* 图库面板：贴在输入框上方，和 WhatsApp 的 ＋ 菜单同一位置 */
+.v2ta-panel {
+  --ink:#152e29; --muted:#566961; --brand:#006f56; --tint:#e2f5ed; --sheet:#fff; --edge:#d5e2dc; --wash:#f5f8f7;
+  position:fixed; z-index:1000; box-sizing:border-box;
+  width:min(460px, calc(100vw - 24px)); max-height:min(72vh, 640px);
+  display:flex; flex-direction:column;
+  color:var(--ink); background:var(--sheet); border:1px solid #0000000f; border-radius:16px;
+  box-shadow:0 8px 28px #0002, 0 1px 3px #0001;
+  font:14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; text-align:left; direction:ltr;
+}
+.v2ta-panel[hidden] { display:none }
+@media (prefers-color-scheme: dark) {
+  .v2ta-panel { --ink:#f1f6f5; --muted:#b0c1bb; --brand:#63e2b9; --tint:#184537; --sheet:#17221f; --edge:#3a5149; --wash:#202f2b }
+}
+.v2ta-panel button { font:inherit; color:inherit; cursor:pointer }
+.v2ta-panel button:disabled { opacity:.5; cursor:default }
+.v2ta-head { display:flex; align-items:center; gap:4px; padding:10px 10px 8px 14px; border-bottom:1px solid var(--edge) }
+.v2ta-title { font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.v2ta-space { flex:1 }
+.v2ta-back, .v2ta-close { border:0; background:none; width:28px; height:28px; border-radius:50%; font-size:17px; line-height:1; color:var(--muted) }
+.v2ta-back { font-size:24px; margin-left:-6px }
+.v2ta-back:hover, .v2ta-close:hover, .v2ta-link:hover { background:var(--tint) }
+.v2ta-link { border:0; background:none; padding:4px 8px; border-radius:12px; color:var(--brand); font-size:13px; white-space:nowrap }
+.v2ta-body { overflow:auto; padding:8px; flex:1; min-height:120px }
+.v2ta-empty { padding:16px 10px; color:var(--muted); font-size:13px }
+.v2ta-empty p { margin:0 0 6px }
+
+/* 图库列表 */
+.v2ta-row { display:flex; align-items:center; gap:12px; padding:8px; border-radius:10px; cursor:pointer; outline:none }
+.v2ta-row:hover, .v2ta-row:focus-visible { background:var(--wash) }
+.v2ta-strip { display:flex; flex:none; width:122px; height:46px; gap:3px }
+.v2ta-strip img, .v2ta-none { width:38px; height:46px; object-fit:cover; border-radius:6px; background:var(--wash) }
+.v2ta-none { display:grid; place-items:center; color:var(--muted); font-size:12px }
+.v2ta-info { flex:1; min-width:0 }
+.v2ta-info b, .v2ta-info small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.v2ta-info small { color:var(--muted); font-size:12px }
+.v2ta-send, .v2ta-primary {
+  border:0; border-radius:16px; padding:5px 14px; background:var(--brand); color:#fff !important; font-weight:500; white-space:nowrap;
+}
+@media (prefers-color-scheme: dark) { .v2ta-send, .v2ta-primary { color:#0b1f19 !important } }
+
+/* 单个图库 */
+.v2ta-tools { display:flex; flex-wrap:wrap; gap:6px; padding:2px 2px 8px }
+.v2ta-chip { border:1px solid var(--edge); background:var(--sheet); border-radius:14px; padding:3px 10px; font-size:13px }
+.v2ta-chip:hover { background:var(--tint) }
+.v2ta-danger { color:#a33a2a !important }
+.v2ta-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(96px, 1fr)); gap:8px 6px }
+.v2ta-tile { cursor:pointer; min-width:0 }
+.v2ta-pic { position:relative; aspect-ratio:1; border-radius:8px; overflow:hidden; background:var(--wash);
+  outline:2px solid transparent; outline-offset:-2px }
+.v2ta-pic img { width:100%; height:100%; object-fit:cover; display:block; opacity:.55; transition:opacity .12s }
+.v2ta-on .v2ta-pic { outline-color:var(--brand) }
+.v2ta-on .v2ta-pic img { opacity:1 }
+.v2ta-name { margin:3px 2px 2px; font-size:11.5px; line-height:1.3; color:var(--muted); text-align:center; overflow-wrap:anywhere;
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
+.v2ta-on .v2ta-name { color:var(--ink) }
+.v2ta-check { position:absolute; left:6px; top:6px; width:20px; height:20px; border-radius:50%; display:grid; place-items:center;
+  font-size:12px; font-weight:700; color:transparent; background:#fffc; border:1.5px solid #8899; box-sizing:border-box }
+.v2ta-on .v2ta-check { color:#fff; background:var(--brand); border-color:var(--brand) }
+.v2ta-remove { position:absolute; right:4px; top:4px; width:22px; height:22px; border:0; border-radius:50%; padding:0;
+  background:#000a; color:#fff !important; font-size:15px; line-height:22px; opacity:0 }
+.v2ta-tile:hover .v2ta-remove { opacity:1 }
+.v2ta-drop { margin:4px 2px; padding:34px 12px; border:1.5px dashed var(--edge); border-radius:12px; text-align:center; color:var(--muted); font-size:13px }
+.v2ta-dragging .v2ta-body { background:var(--tint) }
+
+.v2ta-foot { display:flex; align-items:center; gap:8px; padding:8px 10px 10px 14px; border-top:1px solid var(--edge); min-height:34px }
+.v2ta-status { flex:1; min-width:0; font-size:12px; color:var(--muted) }
+.v2ta-status[data-kind=error] { color:#b3261e }
+.v2ta-status[data-kind=ok] { color:var(--brand) }
+.v2ta-actions { display:flex; align-items:center; gap:4px; flex:none }
+
+/* ＋ 菜单里的「图库」图标 */
+.v2ta-icon { display:inline-flex; align-items:center; justify-content:center; flex:none }
+.v2ta-icon svg { width:100%; height:100%; max-width:24px; max-height:24px }
+.v2ta-ask { display:flex; align-items:center; gap:6px; padding:6px 4px 10px }
+.v2ta-ask input { flex:1; min-width:0; font:inherit; color:var(--ink); background:var(--sheet); border:1.5px solid var(--brand);
+  border-radius:10px; padding:6px 10px; outline:none }
+.v2ta-panel [data-armed] { background:#b3261e !important; color:#fff !important; border-color:#b3261e !important; opacity:1 !important }

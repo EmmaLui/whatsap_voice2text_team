@@ -1,0 +1,106 @@
+.v2td-bar, .v2td-dialog {
+  --ink: #152e29; --muted: #566961; --brand: #006f56; --tint: #e2f5ed;
+  --sheet: #fff; --edge: #d5e2dc; --wash: #f5f8f7;
+  color: var(--ink);
+  font: 14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  direction: ltr;
+  text-align: left;
+}
+@media (prefers-color-scheme: dark) {
+  .v2td-bar, .v2td-dialog {
+    --ink: #f1f6f5; --muted: #b0c1bb; --brand: #63e2b9; --tint: #184537;
+    --sheet: #17221f; --edge: #3a5149; --wash: #202f2b;
+  }
+}
+.v2td-bar {
+  width: fit-content;
+  box-sizing: border-box;
+  max-width: calc(100% - 24px);
+  display:flex; align-items: center; gap:2px;
+  margin: 4px 12px 0;
+  padding: 3px 5px;
+  background:var(--sheet); border:1px solid #0001;
+  border-radius:16px;
+  box-shadow: 0 1px 3px #0001;
+  font-size:13px;
+  flex-wrap:wrap;
+}
+.v2td-bar .v2td-brand { padding:0 11px 0 7px; color:var(--brand); font-weight:600; border-right:1px solid var(--edge); margin-right:3px }
+.v2td-bar button, .v2td-dialog button {
+  font:inherit; color:inherit; cursor:pointer; padding:5px 10px; border:0;
+  border-radius:12px; background:transparent; text-align:center; white-space:nowrap;
+}
+.v2td-bar button {padding:3px 10px}
+.v2td-bar button:hover, .v2td-dialog button:hover:not(:disabled) {background:var(--tint);color:var(--brand)}
+.v2td-bar button.v2td-restore, .v2td-dialog button.v2td-link {color:var(--brand)}
+.v2td-dialog button:disabled {opacity:.45;cursor:default}
+.v2td-bar button:focus-visible, .v2td-dialog button:focus-visible {outline:2px solid var(--brand)}
+.v2td-bar [hidden], .v2td-dialog [hidden], .v2td-dialog:not([open]) { display:none!important }
+dialog.v2td-dialog {
+  position: fixed; inset:0; margin:auto; height:fit-content; width:min(760px,94vw);
+  max-height:92dvh; box-sizing:border-box; overflow:auto;
+  padding:24px; background:var(--sheet); border:0; border-radius:20px;
+  box-shadow:0 14px 55px #00191038;
+}
+.v2td-dialog::backdrop { background:rgba(6,24,20,.42) }
+.v2td-head,.v2td-controls,.v2td-modes {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.v2td-head {justify-content:space-between}
+.v2td-head strong {font-size:18px;font-weight:650}
+.v2td-modes {margin:18px 0}
+.v2td-modes button {border:1px solid var(--edge); border-radius:18px;padding:6px 16px}
+.v2td-modes button[aria-pressed=true] {background:var(--tint);color:var(--brand);border-color:var(--brand);font-weight:600}
+.v2td-columns {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.v2td-columns label {display:grid;gap:7px;color:var(--muted);font-size:13px}
+.v2td-columns textarea {
+  background:var(--wash);color:var(--ink);border:1px solid var(--edge);padding:13px;
+  font: 15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  width:100%;height:clamp(120px,27vh,240px);resize:vertical;box-sizing:border-box;
+  border-radius:12px;user-select:text;outline:none;text-align:start;
+}
+.v2td-columns textarea:focus {border-color:var(--brand)}
+.v2td-columns textarea::placeholder {color:var(--muted)}
+.v2td-notice {font-size:13px;color:var(--muted);margin:12px 0 18px}
+.v2td-controls {justify-content:flex-end}
+.v2td-controls button.v2td-primary, .v2td-controls button.v2td-secondary {border-radius:20px;padding:9px 18px;font-weight:600}
+.v2td-controls button.v2td-primary {background:#00775a;color:white}
+.v2td-controls button.v2td-primary:hover:not(:disabled) {background:#005b46;color:white}
+.v2td-controls button.v2td-secondary {background:var(--wash);color:var(--brand)}
+@media(max-width:610px){
+  .v2td-columns {grid-template-columns:1fr}
+  .v2td-columns textarea {height:16vh}
+  dialog.v2td-dialog {padding:16px}
+  .v2td-bar .v2td-brand {display:none}
+}
+.v2td-bar .v2td-status { padding:0 8px; color:#894508; font-size:12px; white-space:nowrap }
+.v2td-bar button:disabled { opacity:.55; cursor:default }
+/* 窗口内容长时，标题和「关闭」固定在顶部 */
+dialog.v2td-dialog > .v2td-head {
+  position:sticky; top:-24px; z-index:3; background:var(--sheet);
+  margin:-24px -24px 0; padding:20px 24px 12px;
+}
+
+/* 精简按钮栏：开关只显示短名字，小圆点表示状态（绿＝开，灰＝关） */
+.v2td-bar.v2td-bar button.v2ti-toggle {
+  border:0; border-left:1px solid var(--edge); border-radius:4px 12px 12px 4px; margin-left:3px;
+  background:transparent; color:var(--ink); font-weight:400;
+}
+.v2td-bar.v2td-bar button.v2ti-toggle:hover { background:var(--tint) }
+.v2td-bar button.v2ti-toggle::before {
+  content:''; display:inline-block; width:7px; height:7px; border-radius:50%;
+  margin-right:5px; vertical-align:1px; background:#b9c6c1;
+}
+.v2td-bar button.v2ti-toggle[aria-pressed="true"]::before { background:#1fa855 }
+.v2td-bar .v2td-brand { padding:0 6px 0 7px }
+
+/* 客户来信旁边的当地时间 */
+.v2tl-msg {
+  position:absolute; z-index:1; white-space:nowrap; pointer-events:auto; cursor:default;
+  font:11px/18px -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums;
+  padding:0 7px; border-radius:9px; color:#54656f; background:#ffffffb8; box-shadow:0 1px 1px #0000000f;
+}
+.v2tl-msg.v2tl-night { color:#8a5a00 }
+.v2tl-msg[hidden] { display:none }
+@media (prefers-color-scheme: dark) {
+  .v2tl-msg { color:#aebac1; background:#202c33cc }
+  .v2tl-msg.v2tl-night { color:#f3c969 }
+}
