@@ -52,8 +52,9 @@ class Problem(Exception):
 def check_identity(token, client, nonce=None):
     import jwt
     key = jwt.PyJWKClient(AUTH + "/.well-known/jwks.json", timeout=12).get_signing_key_from_jwt(token)
+    # 电脑时钟和 OpenAI 服务器差几秒很常见（慢了就会把刚签发的凭证当成「还没生效」），允许 5 分钟误差
     claims = jwt.decode(token, key.key, algorithms=["RS256"], audience=client,
-                        issuer=AUTH, options={"require": ["exp", "iss", "sub", "aud"]})
+                        issuer=AUTH, leeway=300, options={"require": ["exp", "iss", "sub", "aud"]})
     if nonce and claims.get("nonce") != nonce:
         raise Problem("登录验证不匹配，请重新连接。")
     return claims
