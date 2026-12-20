@@ -129,14 +129,15 @@
       const full = key._serialized || key.$1 || String(key);
       if (e.data.type === 'direction') {
         const server = key.remote?.server || full.match(/@([^_]+)_/)?.[1];
-        // 页面上看到的方向（out＝自己发的）必须和消息记录一致才翻译
+        // 谁发的以消息记录为准（新版页面上已经看不出）。两种标记对不上就不翻。
         const mine = fromMe === true || /^true_/.test(full);
         const theirs = fromMe === false || /^false_/.test(full);
-        const eligible = mine !== theirs && (e.data.out === true ? mine : theirs) &&
+        // 你自己发的：单聊和群聊都翻；客户来信：只翻单聊
+        const places = mine ? ['c.us', 's.whatsapp.net', 'lid', 'g.us'] : ['c.us', 's.whatsapp.net', 'lid'];
+        const eligible = mine !== theirs && places.includes(server) &&
           !msg.isViewOnce && !msg.isViewOnceV2 &&
-          ['c.us', 's.whatsapp.net', 'lid'].includes(server) &&
           ['chat', 'image', 'video', 'document'].includes(msg.type);
-        return reply('direction', { eligible });
+        return reply('direction', { eligible, mine });
       }
       if (fromMe === true || /^true_/.test(full) || !['ptt', 'audio'].includes(msg.type) ||
           msg.isViewOnce || msg.isViewOnceV2) return reply('skip');

@@ -1,14 +1,19 @@
-// 只翻译当前单聊中出现在屏幕上的正文：客户的来信和自己发出的消息都翻。网页侧只核对方向，不提供待译文字。
+// 只翻译屏幕上出现的正文：单聊里客户的来信，以及你自己发出的每一条外文消息（单聊和群聊）。
+// 谁发的由网页侧按 WhatsApp 的消息记录判断（新版页面上已经看不出），网页侧不提供待译文字。
 (() => {
   const ROW = '#main [data-id]';
   const BODY = '[data-pre-plain-text] span.selectable-text, [data-pre-plain-text] [data-testid="selectable-text"]';
   const QUOTE = '[data-testid*="quoted"], [data-testid*="reply-preview"], blockquote';
-  const states = new Map(), probes = new Map(), cache = new Map();
+  // 长消息被 WhatsApp 折叠后的「查看更多」
+  const MORE = '.read-more-button, [data-testid="caption-read-more-button"]';
+  // 确认不了是谁发的（网页还没加载好等），隔一会儿再问，越等越久
+  const RETRY = [700, 1500, 3000, 5000, 8000];
+  const states = new Map(), probes = new Map(), cache = new Map(), expanded = new Map();
   let enabled = false, timer, active = 0;
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.className = 'v2ti-toggle';
-  toggle.title = '译中（圆点绿色＝开）。开启时，单聊里客户的外文来信和你发出的外文消息，都会交给 OpenAI 翻成中文，使用 ChatGPT 额度。点击切换。';
+  toggle.title = '译中（圆点绿色＝开）。开启时，单聊里客户的外文来信和你发出的每一条外文消息（含群聊），都会交给 OpenAI 翻成中文，使用 ChatGPT 额度。点击切换。';
   toggle.addEventListener('click', async e => {
     e.preventDefault();
     e.stopPropagation();
@@ -41,14 +46,11 @@
   }
   function message(row) {
     if (!row.dataset.id || row.querySelector('[data-testid="ptt_audio_body"]')) return;
-    // 自己发出的消息（团队版也翻译）。方向再交给网页侧按消息记录核对一次。
-    const out = row.dataset.id.startsWith('true_') || row.matches('.message-out') ||
-      Boolean(row.querySelector('.message-out,[data-icon="tail-out"]'));
     const node = [...row.querySelectorAll(BODY)].find(n => !n.closest(QUOTE));
     if (!node) return;
     const text = node.innerText.trim();
     if (!text || !needsTranslation(text)) return;
-    return { node, text, out, anchor: node.closest('[data-pre-plain-text]') };
+    return { node, text, anchor: node.closest('[data-pre-plain-text]') };
   }
   function current(s) {
     return enabled && s.row.isConnected && states.get(s.row) === s &&
@@ -100,20 +102,33 @@
       probes.delete(token);
       if (!current(s)) return;
       s.probing = false;
-      if (typeof value === 'boolean') s.eligible = value;
-      else if (s.checks >= 3) s.eligible = false;
-      else s.next = Date.now() + 700;
+      if (typeof value?.eligible === 'boolean') {
+        s.eligible = value.eligible;
+        s.out = value.mine === true;
+      } else if (s.checks > RETRY.length) s.eligible = false;
+      else s.next = Date.now() + RETRY[s.checks - 1];
       schedule();
     };
     const timeout = setTimeout(complete, 2500);
     probes.set(token, { id: s.id, complete });
-    window.postMessage({ src: 'v2t-content', type: 'direction', id: s.id, out: s.out, token }, location.origin);
+    window.postMessage({ src: 'v2t-content', type: 'direction', id: s.id, token }, location.origin);
   }
   window.addEventListener('message', e => {
     if (e.source !== window || e.origin !== location.origin || e.data?.src !== 'v2t-inject') return;
     const task = probes.get(e.data.token);
-    if (task && task.id === e.data.id) task.complete(e.data.type === 'direction' ? e.data.eligible : undefined);
+    if (task && task.id === e.data.id) task.complete(e.data.type === 'direction' ? e.data : undefined);
   });
+  // 你发的长消息被折叠成「查看更多」：先点开，等全文出来再翻（每条最多点 5 次）
+  function expand(s) {
+    const more = [...s.row.querySelectorAll(MORE)].find(b => !b.closest(QUOTE));
+    const clicks = expanded.get(s.id) || 0;
+    if (!more || clicks >= 5) return false;
+    if (expanded.size > 500) expanded.delete(expanded.keys().next().value);
+    expanded.set(s.id, clicks + 1);
+    more.click();
+    schedule(300);
+    return true;
+  }
   async function translate(s) {
     s.busy = true;
     active++;
@@ -162,6 +177,7 @@
         }
         continue;
       }
+      if (s.out && !s.zh && !s.busy && !s.error && expand(s)) continue;
       if (!s.zh && !s.busy && !s.error) s.zh = cache.get(s.text);
       if (s.zh || s.busy || s.error) display(s);
       else if (active < 2) translate(s);
