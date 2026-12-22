@@ -1,0 +1,115 @@
+/* 聊天右侧「档案」。宽屏时 WhatsApp 往左让出位置；窄屏是抽屉，停在输入框上方。 */
+:root { --v2tk-w: clamp(320px, 26vw, 360px) }
+@media (min-width: 1100px) {
+  html.v2tk-squeeze #app {
+    position:fixed !important; top:0 !important; left:0 !important; bottom:0 !important;
+    right:var(--v2tk-w) !important; width:auto !important; height:auto !important; contain:layout;
+  }
+}
+.v2tk-panel {
+  --ink:#152e29; --muted:#566961; --brand:#006f56; --tint:#e2f5ed; --sheet:#fff; --edge:#d5e2dc; --wash:#f5f8f7;
+  --late:#b42318; --warn:#8a5a00; --warnbg:#fff6e0;
+  position:fixed; z-index:900; top:0; right:0; bottom:0; width:var(--v2tk-w); box-sizing:border-box;
+  display:flex; flex-direction:column; color:var(--ink); background:var(--sheet); border-left:1px solid var(--edge);
+  font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; text-align:left; direction:ltr;
+}
+.v2tk-panel[hidden] { display:none }
+.v2tk-panel.is-drawer {
+  width:min(340px, 88vw); border:1px solid var(--edge); border-right:0; border-radius:14px 0 0 14px;
+  box-shadow:-6px 0 24px #0002;
+}
+@media (prefers-color-scheme: dark) {
+  .v2tk-panel { --ink:#f1f6f5; --muted:#b0c1bb; --brand:#63e2b9; --tint:#184537; --sheet:#17221f; --edge:#3a5149; --wash:#202f2b;
+    --late:#ff8a80; --warn:#ffd27a; --warnbg:#3a2e12 }
+}
+.v2tk-panel *, .v2tk-panel *::before { box-sizing:border-box }
+.v2tk-panel button, .v2tk-panel input, .v2tk-panel select, .v2tk-panel textarea { font:inherit; color:inherit }
+.v2tk-panel button { cursor:pointer }
+.v2tk-panel button:disabled { opacity:.5; cursor:default }
+.v2tk-head { display:flex; align-items:flex-start; gap:8px; padding:12px 12px 10px 14px; border-bottom:1px solid var(--edge) }
+.v2tk-titles { flex:1; min-width:0 }
+.v2tk-title { display:block; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.v2tk-sub { display:block; color:var(--muted); font-size:12px }
+.v2tk-body { flex:1; overflow:auto; padding:10px 12px 16px; overscroll-behavior:contain }
+.v2tk-btn { border:1px solid var(--edge); background:var(--sheet); border-radius:14px; padding:3px 11px; white-space:nowrap }
+.v2tk-btn:hover, .v2tk-btn.is-on { background:var(--tint); color:var(--brand); border-color:transparent }
+.v2tk-primary { background:var(--brand); border-color:var(--brand); color:#fff !important; font-weight:500 }
+@media (prefers-color-scheme: dark) { .v2tk-primary { color:#0b1f19 !important } }
+.v2tk-primary:hover { background:var(--brand); opacity:.9 }
+.v2tk-ghost { border-color:transparent; color:var(--muted) }
+.v2tk-mini { padding:1px 9px; font-size:12px }
+.v2tk-link { border:0; background:none; padding:2px 6px; border-radius:10px; color:var(--brand); font-size:12px; white-space:nowrap }
+.v2tk-link:hover { background:var(--tint) }
+.v2tk-muted { color:var(--muted); font-size:12px }
+.v2tk-empty { padding:24px 6px; color:var(--muted) }
+.v2tk-empty p { margin:0 0 10px }
+.v2tk-warn { margin:6px 0; padding:6px 8px; border-radius:8px; background:var(--warnbg); color:var(--warn); font-size:12px }
+.v2tk-badges { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 8px }
+.v2tk-grade, .v2tk-pill { border-radius:10px; padding:1px 8px; font-size:12px; background:var(--wash); color:var(--muted) }
+.v2tk-grade.g-A { background:var(--tint); color:var(--brand); font-weight:600 }
+.v2tk-pill.is-warn { background:var(--warnbg); color:var(--warn) }
+
+.v2tk-intent { margin:0 0 10px; padding:8px 10px; border-radius:10px; background:var(--wash) }
+.v2tk-score { display:flex; align-items:baseline; flex-wrap:wrap; gap:6px }
+.v2tk-score b { font-size:15px }
+.v2tk-delta { font-size:12px; color:var(--muted) }
+.v2tk-delta.is-up { color:var(--brand); font-weight:600 }
+.v2tk-delta.is-down { color:var(--late) }
+.v2tk-why { margin:4px 0 0; color:var(--muted); font-size:12px }
+.v2tk-chips { display:flex; flex-wrap:wrap; gap:4px; align-items:center; margin-top:6px }
+.v2tk-chip { border:1px solid var(--edge); background:var(--sheet); border-radius:10px; padding:0 8px; font-size:12px }
+.v2tk-chip.is-on { border-color:var(--brand); color:var(--brand) }
+.v2tk-evidence { margin-top:8px; border-top:1px solid var(--edge); padding-top:6px }
+.v2tk-parts { display:grid; grid-template-columns:1fr 1fr; gap:2px 10px; margin-bottom:6px; font-size:12px }
+.v2tk-part { display:flex; justify-content:space-between }
+.v2tk-ev { padding:4px 0; border-bottom:1px dashed var(--edge) }
+.v2tk-ev.is-ignored { opacity:.55; text-decoration:line-through }
+.v2tk-ev-top { display:flex; gap:6px; align-items:baseline }
+.v2tk-ev-top b { flex:1; font-weight:500 }
+.v2tk-quote { display:block; margin:2px 0; color:var(--muted); font-size:12px; quotes:"“" "”" }
+
+.v2tk-sec { margin:0 0 10px; padding:0 0 8px; border-bottom:1px solid var(--edge) }
+.v2tk-sec-head { display:flex; align-items:center; justify-content:space-between; margin:2px 0 4px }
+.v2tk-sec-title { font-weight:600 }
+.v2tk-sub-title { margin:6px 0 2px; color:var(--muted); font-size:12px }
+.v2tk-row { display:grid; grid-template-columns:72px 1fr; gap:6px; padding:2px 0 }
+.v2tk-key { color:var(--muted) }
+.v2tk-val { overflow-wrap:anywhere }
+.v2tk-val.is-empty { color:var(--muted) }
+.v2tk-task { padding:5px 0; border-top:1px solid var(--wash) }
+.v2tk-task-main { display:flex; flex-direction:column }
+.v2tk-task-due { color:var(--muted); font-size:12px }
+.v2tk-task-due.is-late { color:var(--late); font-weight:600 }
+.v2tk-task-tools { display:flex; flex-wrap:wrap; gap:2px; margin-top:2px; align-items:center }
+.v2tk-task-more { margin-top:4px; padding:6px 8px; border-radius:8px; background:var(--wash) }
+.v2tk-hint { margin-top:3px; font-size:12px }
+.v2tk-inline { display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; align-items:center }
+.v2tk-inline input { border:1px solid var(--edge); border-radius:6px; padding:1px 4px; background:var(--sheet); max-width:130px }
+.v2tk-review { display:flex; flex-wrap:wrap; gap:4px; align-items:center; padding:3px 0; color:var(--warn) }
+.v2tk-old summary { cursor:pointer; color:var(--muted); font-size:12px }
+.v2tk-actions { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 6px }
+.v2tk-nav { display:flex; flex-wrap:wrap; gap:2px; margin:0 0 8px }
+.v2tk-form { margin:0 0 10px; padding:10px; border:1px solid var(--edge); border-radius:10px }
+.v2tk-field { display:grid; grid-template-columns:72px 1fr; gap:6px; align-items:center; margin:0 0 6px }
+.v2tk-field > span { color:var(--muted) }
+.v2tk-input { width:100%; min-width:0; border:1px solid var(--edge); border-radius:6px; padding:3px 6px; background:var(--sheet) }
+textarea.v2tk-input { resize:vertical }
+.v2tk-check { display:flex; gap:6px; align-items:center; margin:2px 0 8px; font-size:12px }
+.v2tk-foot { display:flex; flex-wrap:wrap; gap:4px; align-items:center; justify-content:space-between; color:var(--muted); font-size:12px;
+  padding-top:6px; border-top:1px solid var(--edge) }
+.v2tk-toast { position:absolute; left:10px; right:10px; bottom:10px; display:flex; gap:8px; align-items:center; justify-content:space-between;
+  padding:8px 10px; border-radius:10px; background:var(--ink); color:var(--sheet); font-size:12px; box-shadow:0 4px 14px #0003 }
+.v2tk-toast[hidden] { display:none }
+.v2tk-toast.is-error { background:var(--late); color:#fff }
+.v2tk-toast .v2tk-link { color:inherit; text-decoration:underline }
+
+/* 工具栏按钮：和「客户」「图库」同一套样式（.v2td-bar button），展开时高亮 */
+.v2td-bar button.v2tk-open.is-on { background:var(--tint); color:var(--brand) }
+/* 没打开聊天时右下角的入口 */
+.v2tk-idle {
+  position:fixed; right:16px; bottom:16px; z-index:900; border:1px solid #0000001a; border-radius:16px; padding:5px 14px;
+  background:#fff; color:#006f56; font:13px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; cursor:pointer;
+  box-shadow:0 2px 10px #0001;
+}
+.v2tk-idle[hidden] { display:none }
+@media (prefers-color-scheme: dark) { .v2tk-idle { background:#17221f; color:#63e2b9; border-color:#3a5149 } }

@@ -1,4 +1,4 @@
-﻿# WhatsApp 语音转文字 · 本机服务安装脚本（Windows）
+﻿# WhatsApp 翻译助手 · 同事版 · 本机服务安装脚本（Windows）
 # 用法：双击项目文件夹里的 install-windows.bat
 # 会做四件事：建 Python 环境 → 装依赖 → 下载语音识别模型（约 500 MB）→ 设为登录后自动运行的本机服务。
 # 已经装过时再运行一次，就是重启服务（很快）。
@@ -13,8 +13,12 @@ $VenvPy = Join-Path $Venv 'Scripts\python.exe'
 $Requirements = Join-Path $App 'server\requirements.txt'
 $StartCmd = Join-Path $PSScriptRoot 'start-server.cmd'
 $Startup = [Environment]::GetFolderPath('Startup')
-$Launcher = Join-Path $Startup 'whatsapp-voice2text.vbs'
-$LogFile = Join-Path $env:LOCALAPPDATA 'whatsapp-voice2text\server.log'
+$Launcher = Join-Path $Startup 'wa-translate-team.vbs'
+# 1.3.x 旧版的启动器（端口 8765）
+$OldLauncher = Join-Path $Startup 'whatsapp-voice2text.vbs'
+$LogFile = Join-Path $env:LOCALAPPDATA 'wa-translate-team\server.log'
+$Port = 18765
+$Gallery = Join-Path $env:USERPROFILE 'Documents\WhatsApp 图库'
 $Model = 'small'
 
 function Step($text) { Write-Host ""; Write-Host "==> $text" -ForegroundColor Green }
@@ -84,9 +88,21 @@ if ($LASTEXITCODE -ne 0) {
 Remove-Item $tmp -ErrorAction SilentlyContinue
 
 Step '4/4 设为登录后自动运行的本机服务'
-# 先停掉正在运行的旧服务（占用 8765 端口的进程）
-Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
-  Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue
+# 先停掉正在运行的服务：本版（18765 端口），以及 1.3.x 旧版（8765 端口，只在它的启动器指向这个文件夹时）
+$oldHere = (Test-Path $OldLauncher) -and ((Get-Content $OldLauncher -Raw -ErrorAction SilentlyContinue) -like ('*' + $App + '*'))
+$ports = @($Port)
+if ($oldHere) { $ports += 8765 }
+foreach ($p in $ports) {
+  Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+    Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue
+  }
+}
+if ($oldHere) { Remove-Item $OldLauncher -Force; Write-Host '已停用旧版（1.3.x）的本机服务。' }
+# 旧版的图库在这个文件夹里；新版放在「文档\WhatsApp 图库」，升级时复制一份过去（原来的不删）
+$OldGallery = Join-Path $App '图库'
+if ((Test-Path $OldGallery) -and -not (Test-Path $Gallery)) {
+  Copy-Item $OldGallery $Gallery -Recurse
+  Write-Host ('已把图库复制到：' + $Gallery)
 }
 Start-Sleep -Seconds 1
 # 「启动」文件夹里放一个隐藏窗口的启动器，登录 Windows 后自动运行
@@ -99,7 +115,7 @@ Start-Process -FilePath 'wscript.exe' -ArgumentList ($q + $Launcher + $q)
 Write-Host -NoNewline '等待服务就绪'
 for ($i = 0; $i -lt 90; $i++) {
   try {
-    $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 -Uri 'http://127.0.0.1:8765/health'
+    $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 -Uri ('http://127.0.0.1:' + $Port + '/health')
     if ($r.StatusCode -eq 200) {
       Write-Host ''
       Step '安装完成 ✓'
@@ -112,7 +128,8 @@ for ($i = 0; $i -lt 90; $i++) {
       Write-Host ('     ' + (Join-Path $App 'extension')) -ForegroundColor Cyan
       Write-Host '  4. 刷新 WhatsApp 网页版（web.whatsapp.com）'
       Write-Host ''
-      Write-Host '要用 ChatGPT 翻译草稿和来信：点 Chrome 工具栏里的插件图标，登录自己的 ChatGPT 账号。'
+      Write-Host '插件装好后会自动打开设置页：连接自己的 AI 模型（ChatGPT、DeepSeek、通义千问等）。'
+      Write-Host ('以后点 Chrome 工具栏里的插件图标，或打开 http://127.0.0.1:' + $Port + '/settings 也能进设置页。')
       Write-Host '注意：装好后不要移动或重命名这个文件夹；移动了就再双击一次 install-windows.bat。'
       exit 0
     }

@@ -8,11 +8,16 @@
   ].join(',');
   const LANGS = { en: '英语', fr: '法语', pt: '葡萄牙语', ar: '阿拉伯语', es: '西班牙语', zh: '中文', sw: '斯瓦希里语' };
   const CACHE_VERSION = '1.2.0';
-  const ENHANCE_HINT = '只将这条语音的转写原文发给 OpenAI，会使用你的 ChatGPT 额度。';
+  const ENHANCE_HINT = '把这条语音的转写文字和这条之前最多 8 条正文交给 AI 结合上文翻译（不发音频、名字和号码），使用 AI 额度。';
   const states = new Map();
   let cache = {};
   const queue = [];
-  let busy = 0;
+  let busy = 0, aiBusy = 0;
+  // 给 context.js 用：已转好的语音文字可以当上文
+  globalThis.v2tVoiceText = id => {
+    const r = states.get(id)?.result || (Object.hasOwn(cache, id) ? cache[id] : null);
+    return typeof r?.text === 'string' ? r.text.trim() : '';
+  };
 
   function complete(r) {
     return r?.text?.trim() && (r.lang === 'zh' || r.zh?.trim() || r.enhanced?.zh?.trim());
@@ -77,9 +82,10 @@
     }
     if (!r?.text?.trim() || r.lang === 'zh') return;
 
+    // 1.23.0：默认显示 AI 结合上文的译文；AI 没完成时先显示谷歌机器翻译并标明
     const showGPT = r.enhanced?.zh && !s.showOriginal;
     if (showGPT || r.zh) line('v2t-zh', showGPT ? r.enhanced.zh : r.zh);
-    if (s.enhancing) return line('v2t-status', 'ChatGPT 正在翻译…');
+    if (s.enhancing) return line('v2t-status', 'AI 正在结合上文翻译…');
     if (s.enhanceError) line('v2t-error', s.enhanceError);
     const actions = document.createElement('div');
     actions.className = 'v2t-actions';
@@ -87,16 +93,33 @@
     box.append(actions);
     if (r.enhanced?.zh) {
       const source = document.createElement('span');
-      source.textContent = showGPT ? 'ChatGPT' : 'Google 翻译';
+      source.textContent = showGPT ? 'AI · 结合上文' : '谷歌机器翻译';
       if (showGPT) source.title = r.enhanced.model || '';
       actions.append(source);
-      if (r.zh) action(actions, showGPT ? '查看原译文' : '查看 ChatGPT 译文', () => {
+      if (r.zh) action(actions, showGPT ? '查看谷歌译文' : '查看 AI 译文', () => {
         s.showOriginal = !s.showOriginal;
         render(id);
       });
     } else {
-      action(actions, s.enhanceError ? '重试 ChatGPT 翻译' : '用 ChatGPT 翻译', () => enhance(id, s), ENHANCE_HINT);
+      if (r.zh) {
+        const source = document.createElement('span');
+        source.textContent = '谷歌机器翻译';
+        actions.append(source);
+      }
+      action(actions, 'AI 重译', () => enhance(id, s, true), ENHANCE_HINT);
       if (s.enhanceError) action(actions, '登录与设置', () => chrome.runtime.sendMessage({ type: 'settings' }));
+    }
+  }
+
+  // 转好文字的外语语音自动交给 AI 结合上文翻译，最新的先翻，同时最多 2 条；每条只自动试一次
+  function autoAI() {
+    for (const [id, s] of [...states].reverse()) {
+      if (aiBusy >= 2) return;
+      const r = s.result;
+      if (s.phase !== 'done' || s.aiTried || s.enhancing || !r?.text?.trim() || r.lang === 'zh' ||
+          r.enhanced?.zh || !find(id)) continue;
+      aiBusy++;
+      enhance(id, s).finally(() => { aiBusy--; autoAI(); });
     }
   }
 
@@ -115,6 +138,7 @@
     busy--;
     render(id);
     pump();
+    autoAI();
   }
 
   function fetchAudio(id, job) {
@@ -147,19 +171,33 @@
     return btoa(ascii);
   }
 
-  async function enhance(id, s) {
-    if (s.enhancing || s.result.enhanced?.zh) return;
+  async function enhance(id, s, manual = false) {
+    if (s.enhancing || s.result?.enhanced?.zh || (!manual && s.aiTried)) return;
+    s.aiTried = true;
     const { text, lang } = s.result;
     s.enhancing = true;
     s.enhanceError = '';
     render(id);
     try {
-      const result = await v2tRunJob({ type: 'enhance', text, lang });
+      const row = find(id);
+      const context = row && typeof v2tContext === 'function' ? v2tContext(row) : [];
+      const country = typeof v2tChatCountry === 'function' ? await v2tChatCountry() : '';
+      const result = await v2tRunJob({ type: 'incoming', voice: true, text,
+        ...(typeof lang === 'string' && /^[a-z-]{2,10}$/.test(lang) ? { lang } : {}),
+        ...(country ? { country } : {}), ...(context.length ? { context } : {}) });
       if (states.get(id) !== s) return;
-      if (result?.provider !== 'ChatGPT' || !result.zh?.trim()) throw Error('没有收到 ChatGPT 译文');
-      s.result = { ...s.result, enhanced: { zh: result.zh, model: result.model } };
-      s.phase = 'done';
-      save(id, s.result);
+      if (!result?.zh?.trim() || (result.ai !== false && result.provider !== 'AI')) throw Error('没有收到译文');
+      if (result.ai === false) {
+        s.enhanceError = 'AI 没完成（' + (result.aiError || '原因不明') + '），先显示谷歌机器翻译';
+        if (!s.result.zh?.trim()) {
+          s.result = { ...s.result, zh: result.zh.trim() };
+          save(id, s.result);
+        }
+      } else {
+        s.result = { ...s.result, enhanced: { zh: result.zh.trim(), model: result.model } };
+        s.phase = 'done';
+        save(id, s.result);
+      }
     } catch (err) {
       s.enhanceError = /failed to fetch/i.test(err.message) ? '连不上本机翻译服务' : err.message;
     } finally {
@@ -236,6 +274,8 @@
         render(id, row);
       }
     }
+    // 整个聊天看完再排 AI 翻译，这样最新的先翻
+    autoAI();
   }
 
   // 用户主动播放后重新检查媒体缓存。绝不把刚创建的任意音频挂到最近点击的消息上。

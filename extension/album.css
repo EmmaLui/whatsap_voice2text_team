@@ -6,7 +6,7 @@
   display:flex; flex-direction:column;
   color:var(--ink); background:var(--sheet); border:1px solid #0000000f; border-radius:16px;
   box-shadow:0 8px 28px #0002, 0 1px 3px #0001;
-  font:14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; text-align:left; direction:ltr;
+  font:14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; text-align:left; direction:ltr;
 }
 .v2ta-panel[hidden] { display:none }
 @media (prefers-color-scheme: dark) {

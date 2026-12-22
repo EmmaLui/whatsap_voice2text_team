@@ -2,7 +2,7 @@
   --ink: #152e29; --muted: #566961; --brand: #006f56; --tint: #e2f5ed;
   --sheet: #fff; --edge: #d5e2dc; --wash: #f5f8f7;
   color: var(--ink);
-  font: 14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  font: 14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
   direction: ltr;
   text-align: left;
 }
@@ -53,7 +53,7 @@ dialog.v2td-dialog {
 .v2td-columns label {display:grid;gap:7px;color:var(--muted);font-size:13px}
 .v2td-columns textarea {
   background:var(--wash);color:var(--ink);border:1px solid var(--edge);padding:13px;
-  font: 15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  font: 15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
   width:100%;height:clamp(120px,27vh,240px);resize:vertical;box-sizing:border-box;
   border-radius:12px;user-select:text;outline:none;text-align:start;
 }
@@ -78,35 +78,3 @@ dialog.v2td-dialog > .v2td-head {
   position:sticky; top:-24px; z-index:3; background:var(--sheet);
   margin:-24px -24px 0; padding:20px 24px 12px;
 }
-
-/* 精简按钮栏：开关只显示短名字，小圆点表示状态（绿＝开，灰＝关） */
-.v2td-bar.v2td-bar button.v2ti-toggle {
-  border:0; border-left:1px solid var(--edge); border-radius:4px 12px 12px 4px; margin-left:3px;
-  background:transparent; color:var(--ink); font-weight:400;
-}
-.v2td-bar.v2td-bar button.v2ti-toggle:hover { background:var(--tint) }
-.v2td-bar button.v2ti-toggle::before {
-  content:''; display:inline-block; width:7px; height:7px; border-radius:50%;
-  margin-right:5px; vertical-align:1px; background:#b9c6c1;
-}
-.v2td-bar button.v2ti-toggle[aria-pressed="true"]::before { background:#1fa855 }
-.v2td-bar .v2td-brand { padding:0 6px 0 7px }
-
-/* 客户来信旁边的当地时间 */
-.v2tl-msg {
-  position:absolute; z-index:1; white-space:nowrap; pointer-events:auto; cursor:default;
-  font:11px/18px -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums;
-  padding:0 7px; border-radius:9px; color:#54656f; background:#ffffffb8; box-shadow:0 1px 1px #0000000f;
-}
-.v2tl-msg.v2tl-night { color:#8a5a00 }
-.v2tl-msg[hidden] { display:none }
-@media (prefers-color-scheme: dark) {
-  .v2tl-msg { color:#aebac1; background:#202c33cc }
-  .v2tl-msg.v2tl-night { color:#f3c969 }
-}
-
-/* 没连接 ChatGPT 时的提示按钮 */
-.v2td-bar.v2td-bar button.v2td-connect { background:#10a37f; color:#fff; font-weight:600; margin-right:2px }
-.v2td-bar.v2td-bar button.v2td-connect:hover { background:#0d8a6b; color:#fff }
-.v2td-bar button.v2td-nudge { animation: v2td-nudge .7s ease 2 }
-@keyframes v2td-nudge { 0%,100% { transform:none } 25% { transform:translateX(-3px) } 75% { transform:translateX(3px) } }

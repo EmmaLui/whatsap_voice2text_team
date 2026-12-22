@@ -1,14 +1,19 @@
 #!/bin/bash
-# WhatsApp 语音转文字 · 本机服务安装脚本（macOS）
+# WhatsApp 翻译助手 · 同事版 · 本机服务安装脚本（macOS）
 # 用法：在终端进入本文件夹，运行  bash install.sh
 # 会做四件事：建 Python 环境 → 装依赖 → 下载语音识别模型（约 500 MB）→ 设为开机自动运行的本机服务。
 set -euo pipefail
 
 cd "$(dirname "$0")"
 APP="$(pwd -P)"
-LABEL="com.whatsapp-voice2text.server"
+LABEL="com.wa-translate-team.server"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-LOG="$HOME/Library/Logs/whatsapp-voice2text.log"
+# 1.3.x 旧版用的服务名（端口 8765），升级时停掉指向这个文件夹的那一个
+OLD_LABEL="com.whatsapp-voice2text.server"
+OLD_PLIST="$HOME/Library/LaunchAgents/$OLD_LABEL.plist"
+LOG="$HOME/Library/Logs/wa-translate-team.log"
+PORT=18765
+GALLERY="$HOME/Documents/WhatsApp 图库"
 VENV="$APP/.venv"
 MODEL="${V2T_MODEL:-small}"
 
@@ -78,6 +83,15 @@ fi
 
 step "4/4 设为开机自动运行的本机服务"
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+if [ -f "$OLD_PLIST" ] && grep -q "<string>$APP/server/server.py</string>" "$OLD_PLIST"; then
+  launchctl bootout "gui/$(id -u)/$OLD_LABEL" 2>/dev/null || true
+  rm -f "$OLD_PLIST"
+  echo "已停用旧版（1.3.x）的本机服务。"
+fi
+# 旧版的图库在这个文件夹里；新版放在「文稿/WhatsApp 图库」，升级时复制一份过去（原来的不删）
+if [ -d "$APP/图库" ] && [ ! -e "$GALLERY" ]; then
+  cp -R "$APP/图库" "$GALLERY" && echo "已把图库复制到：$GALLERY"
+fi
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -89,6 +103,8 @@ cat > "$PLIST" <<EOF
     <string>$VENV/bin/python</string>
     <string>-u</string>
     <string>$APP/server/server.py</string>
+    <string>--voice</string>
+    <string>--no-browser</string>
   </array>
   <key>WorkingDirectory</key><string>$APP/server</string>
   <key>EnvironmentVariables</key>
@@ -109,7 +125,7 @@ launchctl bootstrap "gui/$(id -u)" "$PLIST" || fail "服务启动失败，请查
 
 printf '等待服务就绪'
 for _ in $(seq 1 60); do
-  if curl -s -m 2 http://127.0.0.1:8765/health >/dev/null; then
+  if curl -s -m 2 "http://127.0.0.1:$PORT/health" >/dev/null; then
     printf '\n'
     step "安装完成 ✓"
     cat <<EOF
@@ -122,7 +138,8 @@ for _ in $(seq 1 60); do
      $APP/extension
   4. 刷新 WhatsApp 网页版（web.whatsapp.com）
 
-要用 ChatGPT 翻译草稿和来信：点 Chrome 工具栏里的插件图标，登录自己的 ChatGPT 账号。
+插件装好后会自动打开设置页：连接自己的 AI 模型（ChatGPT、DeepSeek、通义千问等）。
+以后点 Chrome 工具栏里的插件图标，或打开 http://127.0.0.1:$PORT/settings 也能进设置页。
 注意：装好后不要移动或重命名这个文件夹；移动了就再运行一次 bash install.sh。
 EOF
     exit 0

@@ -1,58 +1,7 @@
-// 在每条客户来信旁边显示客户发送这条消息时的当地时间（按号码国家区号推算）。
+// 在每条消息旁边显示发送时客户那边的当地时间（按号码国家区号推算）：客户来信和你发出的都显示。
 (() => {
-  // 区号 → [中文国名, 时区]；横跨多个时区的国家列出主要城市
-  const ZONES = {
-    '20':['埃及','Africa/Cairo'], '211':['南苏丹','Africa/Juba'], '212':['摩洛哥','Africa/Casablanca'],
-    '213':['阿尔及利亚','Africa/Algiers'], '216':['突尼斯','Africa/Tunis'], '218':['利比亚','Africa/Tripoli'],
-    '220':['冈比亚','Africa/Banjul'], '221':['塞内加尔','Africa/Dakar'], '222':['毛里塔尼亚','Africa/Nouakchott'],
-    '223':['马里','Africa/Bamako'], '224':['几内亚','Africa/Conakry'], '225':['科特迪瓦','Africa/Abidjan'],
-    '226':['布基纳法索','Africa/Ouagadougou'], '227':['尼日尔','Africa/Niamey'], '228':['多哥','Africa/Lome'],
-    '229':['贝宁','Africa/Porto-Novo'], '230':['毛里求斯','Indian/Mauritius'], '231':['利比里亚','Africa/Monrovia'],
-    '232':['塞拉利昂','Africa/Freetown'], '233':['加纳','Africa/Accra'], '234':['尼日利亚','Africa/Lagos'],
-    '235':['乍得','Africa/Ndjamena'], '236':['中非','Africa/Bangui'], '237':['喀麦隆','Africa/Douala'],
-    '238':['佛得角','Atlantic/Cape_Verde'], '239':['圣多美','Africa/Sao_Tome'], '240':['赤道几内亚','Africa/Malabo'],
-    '241':['加蓬','Africa/Libreville'], '242':['刚果（布）','Africa/Brazzaville'],
-    '243':[['金沙萨','Africa/Kinshasa'],['卢本巴希','Africa/Lubumbashi']],
-    '244':['安哥拉','Africa/Luanda'], '245':['几内亚比绍','Africa/Bissau'], '248':['塞舌尔','Indian/Mahe'],
-    '249':['苏丹','Africa/Khartoum'], '250':['卢旺达','Africa/Kigali'], '251':['埃塞俄比亚','Africa/Addis_Ababa'],
-    '252':['索马里','Africa/Mogadishu'], '253':['吉布提','Africa/Djibouti'], '254':['肯尼亚','Africa/Nairobi'],
-    '255':['坦桑尼亚','Africa/Dar_es_Salaam'], '256':['乌干达','Africa/Kampala'], '257':['布隆迪','Africa/Bujumbura'],
-    '258':['莫桑比克','Africa/Maputo'], '260':['赞比亚','Africa/Lusaka'], '261':['马达加斯加','Indian/Antananarivo'],
-    '262':['留尼汪','Indian/Reunion'], '263':['津巴布韦','Africa/Harare'], '264':['纳米比亚','Africa/Windhoek'],
-    '265':['马拉维','Africa/Blantyre'], '266':['莱索托','Africa/Maseru'], '267':['博茨瓦纳','Africa/Gaborone'],
-    '268':['斯威士兰','Africa/Mbabane'], '269':['科摩罗','Indian/Comoro'], '27':['南非','Africa/Johannesburg'],
-    '291':['厄立特里亚','Africa/Asmara'],
-    '971':['阿联酋','Asia/Dubai'], '966':['沙特','Asia/Riyadh'], '968':['阿曼','Asia/Muscat'], '974':['卡塔尔','Asia/Qatar'],
-    '965':['科威特','Asia/Kuwait'], '973':['巴林','Asia/Bahrain'], '964':['伊拉克','Asia/Baghdad'],
-    '963':['叙利亚','Asia/Damascus'], '962':['约旦','Asia/Amman'], '961':['黎巴嫩','Asia/Beirut'],
-    '967':['也门','Asia/Aden'], '98':['伊朗','Asia/Tehran'], '90':['土耳其','Europe/Istanbul'],
-    '92':['巴基斯坦','Asia/Karachi'], '91':['印度','Asia/Kolkata'], '880':['孟加拉','Asia/Dhaka'],
-    '94':['斯里兰卡','Asia/Colombo'], '977':['尼泊尔','Asia/Kathmandu'], '93':['阿富汗','Asia/Kabul'],
-    '95':['缅甸','Asia/Yangon'], '84':['越南','Asia/Ho_Chi_Minh'], '66':['泰国','Asia/Bangkok'],
-    '855':['柬埔寨','Asia/Phnom_Penh'], '856':['老挝','Asia/Vientiane'], '63':['菲律宾','Asia/Manila'],
-    '60':['马来西亚','Asia/Kuala_Lumpur'], '65':['新加坡','Asia/Singapore'], '62':['印尼（雅加达）','Asia/Jakarta'],
-    '86':['中国','Asia/Shanghai'], '852':['香港','Asia/Hong_Kong'], '853':['澳门','Asia/Macau'], '886':['台湾','Asia/Taipei'],
-    '82':['韩国','Asia/Seoul'], '81':['日本','Asia/Tokyo'], '976':['蒙古','Asia/Ulaanbaatar'],
-    '998':['乌兹别克斯坦','Asia/Tashkent'], '996':['吉尔吉斯斯坦','Asia/Bishkek'], '992':['塔吉克斯坦','Asia/Dushanbe'],
-    '993':['土库曼斯坦','Asia/Ashgabat'], '994':['阿塞拜疆','Asia/Baku'], '995':['格鲁吉亚','Asia/Tbilisi'],
-    '374':['亚美尼亚','Asia/Yerevan'], '44':['英国','Europe/London'], '33':['法国','Europe/Paris'],
-    '49':['德国','Europe/Berlin'], '39':['意大利','Europe/Rome'], '34':['西班牙','Europe/Madrid'],
-    '351':['葡萄牙','Europe/Lisbon'], '32':['比利时','Europe/Brussels'], '31':['荷兰','Europe/Amsterdam'],
-    '41':['瑞士','Europe/Zurich'], '48':['波兰','Europe/Warsaw'], '380':['乌克兰','Europe/Kyiv'],
-    '52':['墨西哥（墨西哥城）','America/Mexico_City'], '55':['巴西（圣保罗）','America/Sao_Paulo'],
-    '57':['哥伦比亚','America/Bogota'], '51':['秘鲁','America/Lima'], '56':['智利','America/Santiago'],
-    '54':['阿根廷','America/Argentina/Buenos_Aires'], '58':['委内瑞拉','America/Caracas'],
-    '593':['厄瓜多尔','America/Guayaquil'], '591':['玻利维亚','America/La_Paz'], '595':['巴拉圭','America/Asuncion'],
-    '598':['乌拉圭','America/Montevideo'], '509':['海地','America/Port-au-Prince'], '64':['新西兰','Pacific/Auckland'],
-  };
-
-  function regionOf(digits) {
-    for (const n of [3, 2, 1]) {
-      const entry = ZONES[digits.slice(0, n)];
-      if (entry) return Array.isArray(entry[0]) ? entry : [entry];
-    }
-    return null;
-  }
+  // 区号和时区表在 zones.js（客户看板也用）
+  const regionOf = v2tRegionOf;
   const hm = (zone, now) => new Intl.DateTimeFormat('zh-CN', {timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}).format(now);
   const hourOf = (zone, now) => Number(new Intl.DateTimeFormat('en-GB', {timeZone: zone, hour: 'numeric', hourCycle: 'h23'}).format(now));
   // 与这台电脑所在时区相差几小时（可能有半小时）
@@ -74,16 +23,18 @@
   let region = null, lastKey = '', asking = 0, timesAsking = 0, chatKey = '';
   const times = new Map();      // data-id → 发送时间（秒）
   const pending = new Set();    // 已在查询中的 data-id
+  const tries = new Map();      // 你刚发出、暂时查不到时间的消息，稍后再查几次
 
   // 当地发送时间文字，例如「当地 08:28」；刚果（金）两个时区「当地 07:28/08:28」
-  function label(seconds) {
+  function label(seconds, out) {
     const at = new Date(seconds * 1000);
     const night = region.some(([, z]) => { const h = hourOf(z, at); return h >= 22 || h < 7; });
     const text = (night ? '🌙 ' : '') + '当地 ' + region.map(([, z]) => hm(z, at)).join('/');
     const now = new Date();
     const where = region.map(([name, z]) => name + ' 现在 ' + hm(z, now)).join('，');
-    const hint = '客户发这条消息时的当地时间（按号码区号推算，' + diffText(offset(region[0][1], now)) +
-      '）。' + where + '。' + (night ? '发送时对方那边是夜里。' : '');
+    const hint = (out ? '你发这条消息时客户那边的当地时间' : '客户发这条消息时的当地时间') +
+      '（按号码区号推算，' + diffText(offset(region[0][1], now)) + '）。' + where + '。' +
+      (night ? '发送时对方那边是夜里。' : '');
     return {text, hint, night};
   }
 
@@ -108,10 +59,10 @@
     tag.style.top = Math.max(0, Math.round(bubble.bottom - rowRect.top - 20)) + 'px';
   }
 
-  const incoming = row => !row.dataset.id.startsWith('true_') && !row.matches('.message-out') &&
-    !row.querySelector('.message-out,[data-icon="tail-out"]');
+  const outgoing = row => row.dataset.id.startsWith('true_') || row.matches('.message-out') ||
+    !!row.querySelector('.message-out,[data-icon="tail-out"]');
   function rows() {
-    return [...document.querySelectorAll('#main [data-id]')].filter(r => !r.parentElement?.closest('[data-id]') && incoming(r));
+    return [...document.querySelectorAll('#main [data-id]')].filter(r => !r.parentElement?.closest('[data-id]'));
   }
 
   function paint() {
@@ -126,7 +77,7 @@
         tag.className = 'v2tl-msg';
         row.appendChild(tag);
       }
-      const {text, hint, night} = label(t);
+      const {text, hint, night} = label(t, outgoing(row));
       if (tag.textContent !== text) tag.textContent = text;
       tag.title = hint;
       tag.classList.toggle('v2tl-night', night);
@@ -161,18 +112,27 @@
     const finish = got => {
       if (done) return;
       done = true;
+      let retry = false;
       window.removeEventListener('message', listener);
       for (const one of missing) {
         pending.delete(one);
         let t = got?.[one];
-        // 网页版回答了就以它为准：没给时间的是自己发的消息，不显示。
-        // 只有完全没回答时，才对明确是对方来信（.message-in）的文字消息用备用解析。
+        const row = document.querySelector('#main [data-id="' + CSS.escape(one) + '"]');
+        // 网页版回答了就以它为准；没给时间的（系统提示等）不显示。
+        // 只有完全没回答时，才对文字消息用备用解析（只看时分）。
         if (!Number.isFinite(t)) {
-          const row = got ? null : document.querySelector('#main [data-id="' + CSS.escape(one) + '"]');
-          t = row && (row.matches('.message-in') || row.querySelector('.message-in')) ? fromPlainText(row) : 0;
+          // 你刚发出的消息可能还没登记好，过 2 秒再查，最多 3 次
+          if (row && outgoing(row) && (tries.get(one) || 0) < 3) {
+            tries.set(one, (tries.get(one) || 0) + 1);
+            retry = true;
+            continue;
+          }
+          t = !got && row && (outgoing(row) || row.matches('.message-in') || row.querySelector('.message-in')) ? fromPlainText(row) : 0;
         }
+        tries.delete(one);
         times.set(one, t || 0);
       }
+      if (retry) { clearTimeout(timer); timer = setTimeout(check, 2000); }
       paint();
     };
     const listener = e => {

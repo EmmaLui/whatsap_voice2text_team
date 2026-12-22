@@ -48,7 +48,7 @@
   padding:5px 0 0;
   border-top:1px solid #00826738;
   color:var(--primary-strong,#142f29);
-  font: 14px/1.48 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font: 14px/1.48 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   white-space:pre-wrap;
   user-select:text;
   text-align:left;
@@ -75,5 +75,9 @@
 }
 .v2ti-wait,.v2ti-zh button {font-size:12px;color:var(--secondary,#597369)}
 .v2ti-zh button {cursor:pointer;text-decoration:underline}
+/* 1.23.0：AI 没完成时显示的谷歌机器翻译，标明来源 */
+.v2ti-zh.v2ti-fallback {border-top-style:dashed}
+.v2ti-zh.v2ti-fallback::before {content:"机译"}
+.v2ti-src {margin-inline:8px 6px;font-size:11.5px;color:var(--secondary,#597369)}
 .v2td-bar button.v2ti-toggle {color:var(--muted);margin-left:5px}
 .v2td-bar button.v2ti-toggle[aria-pressed="true"] {background:var(--tint);color:var(--brand)}

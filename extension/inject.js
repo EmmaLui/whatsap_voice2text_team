@@ -40,6 +40,14 @@
     return { reason: 'message' };
   }
 
+  // 单聊对方号码的前 4 位：只用来按区号推算国家和当地时间，不返回完整号码。
+  function prefixOf(chat) {
+    const serial = x => x?._serialized || (x?.user && x?.server ? x.user + '@' + x.server : typeof x === 'string' ? x : '');
+    const pn = [chat?.id, chat?.contact?.id, chat?.contact?.phoneNumber, chat?.phoneNumber]
+      .map(serial).find(s => /^\d{6,}@(c\.us|s\.whatsapp\.net)$/.test(s));
+    return pn ? pn.slice(0, 4) : '';
+  }
+
   async function bytes(value) {
     const v = await value;
     if (!v) return null;
@@ -104,12 +112,9 @@
       // 当前单聊号码的前 4 位，只用来按国家区号推算客户当地时间，不返回完整号码。
       if (e.data.type === 'chat-region') {
         const chat = req('WAWebCollections')?.Chat?.getActive?.();
-        const serial = x => x?._serialized || (x?.user && x?.server ? x.user + '@' + x.server : typeof x === 'string' ? x : '');
-        const pn = [chat?.id, chat?.contact?.id, chat?.contact?.phoneNumber, chat?.phoneNumber]
-          .map(serial).find(s => /^\d{6,}@(c\.us|s\.whatsapp\.net)$/.test(s));
-        return reply('chat-region', { prefix: pn ? pn.slice(0, 4) : '', group: !!chat?.isGroup });
+        return reply('chat-region', { prefix: prefixOf(chat), group: !!chat?.isGroup });
       }
-      // 客户来信的发送时间（秒）。只返回对方发来的消息，不返回正文。
+      // 消息的发送时间（秒），客户来信和你发出的都返回。只返回时间，不返回正文。
       if (e.data.type === 'msg-times') {
         const ids = Array.isArray(e.data.ids) ? e.data.ids.filter(x => typeof x === 'string' && x).slice(0, 80) : [];
         const times = {};
@@ -117,7 +122,7 @@
           try {
             const { msg } = await lookup(one);
             const fromMe = msg?.id?.fromMe ?? msg?.fromMe;
-            if (msg && fromMe === false && Number.isFinite(msg.t)) times[one] = msg.t > 1e12 ? Math.round(msg.t / 1000) : msg.t;
+            if (msg && typeof fromMe === 'boolean' && Number.isFinite(msg.t)) times[one] = msg.t > 1e12 ? Math.round(msg.t / 1000) : msg.t;
           } catch {}
         }
         return reply('msg-times', { times });
@@ -129,15 +134,22 @@
       const full = key._serialized || key.$1 || String(key);
       if (e.data.type === 'direction') {
         const server = key.remote?.server || full.match(/@([^_]+)_/)?.[1];
-        // 谁发的以消息记录为准（新版页面上已经看不出）。两种标记对不上就不翻。
+        // 页面看得出方向（out 为 true＝自己发的，false＝对方发的）时，必须和消息记录一致才翻译。
+        // 连发几条时只有第一条带小尾巴，页面常常看不出方向（out 为 null），这时以消息记录为准。
         const mine = fromMe === true || /^true_/.test(full);
         const theirs = fromMe === false || /^false_/.test(full);
-        // 你自己发的：单聊和群聊都翻；客户来信：只翻单聊
-        const places = mine ? ['c.us', 's.whatsapp.net', 'lid', 'g.us'] : ['c.us', 's.whatsapp.net', 'lid'];
-        const eligible = mine !== theirs && places.includes(server) &&
+        const seen = e.data.out;
+        const eligible = mine !== theirs && (typeof seen !== 'boolean' || seen === mine) &&
           !msg.isViewOnce && !msg.isViewOnceV2 &&
+          ['c.us', 's.whatsapp.net', 'lid'].includes(server) &&
           ['chat', 'image', 'video', 'document'].includes(msg.type);
-        return reply('direction', { eligible, mine });
+        // 顺带给出这条消息所在单聊的号码前 4 位，插件据此换算国家名，帮 AI 判断语言
+        let chat = null;
+        if (eligible) {
+          try { chat = req('WAWebCollections')?.Chat?.get?.(key.remote) || null; } catch {}
+        }
+        const prefix = eligible ? prefixOf(chat || { id: key.remote }) : '';
+        return reply('direction', { eligible, out: mine && !theirs, prefix });
       }
       if (fromMe === true || /^true_/.test(full) || !['ptt', 'audio'].includes(msg.type) ||
           msg.isViewOnce || msg.isViewOnceV2) return reply('skip');

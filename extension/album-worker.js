@@ -1,7 +1,7 @@
 // 图库：图片存放在本机服务的「图库」文件夹。只接受 WhatsApp 页面里本扩展内容脚本的请求，
 // 发送时先锁定点击那一刻打开的聊天，之后切换聊天也不会发错人。
 (() => {
-  const SERVER = 'http://127.0.0.1:8765';
+  const SERVER = 'http://127.0.0.1:18765';
   const offline = '连不上本机服务，请稍等几秒再试。';
 
   function toBase64(buffer) {

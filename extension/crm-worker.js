@@ -1,0 +1,376 @@
+// 客户看板后台：WhatsApp 网页版开着时，定时把单聊情况交给本机服务；本机服务挑出客户有新消息的聊天，
+// 读上次分析之后的新消息（语音用已有的转写）交给它更新这位客户的长期记忆。
+// 看板上开始「初始化客户记忆」后，看板一位一位让这里读历史；点「打开聊天」时切到 WhatsApp 打开那个聊天。
+// 询盘分析：同步时顺带在本机核对新出现的聊天是从哪天开始的（只读 WhatsApp，不调用 AI）；
+// 头像：看板要显示哪几位，这里才去读这几位的头像，缩小后存在本机服务（不交给 AI 或任何第三方）。
+// 聊天侧栏「档案」：WhatsApp 页面只能通过这里拿当前这一位客户的对客资料（/crm/card），拿之前和保存之前都核对
+// 现在打开的确实是这个单聊、这个 WhatsApp 账号。内部核算（成本、底价、毛利、内部备注）这里从不转给 WhatsApp 页面。
+// 这里不发送任何消息，不标已读，不改 WhatsApp 标签。
+(() => {
+  const CRM_SERVER = 'http://127.0.0.1:18765';
+  const BOARD = chrome.runtime.getURL('crm.html');
+  const CHAT = /^\d{5,24}@(c\.us|lid)$/;
+  // 自动接待发的海报和问候：不算我方人工消息（文案在 greeting-text.js，后台一起载入）
+  const MARKS = typeof v2tGreetingMarks !== 'undefined' && Array.isArray(v2tGreetingMarks) ? v2tGreetingMarks : [];
+  let syncing = null;
+
+  async function inPage(target, data) {
+    const [res] = await chrome.scripting.executeScript({target, world:'MAIN', func:crmPage, args:[data]});
+    if (!res?.result?.state) throw Error('page');
+    return res.result;
+  }
+  async function post(path, body) {
+    const response = await fetch(CRM_SERVER + path, {
+      method:'POST', headers:{'X-V2T':'1', 'Content-Type':'application/json'}, body:JSON.stringify(body),
+      cache:'no-store', redirect:'error', signal:AbortSignal.timeout(20000)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw Object.assign(Error(data.error || 'HTTP ' + response.status), {status:response.status});
+    return data;
+  }
+  // 截短到 800 字，不留半个表情；去掉控制字符
+  function clip(text) {
+    const chars = Array.from(String(text || '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')).slice(0, 790);
+    return chars.join('').replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '').trim();
+  }
+  // 语音换成插件已经转好的文字（没转过的只写「[语音]」，不会为打分去转写）
+  async function withTranscripts(lines) {
+    if (!lines.some(l => l.voice?.length)) return;
+    const {v2t = {}} = await chrome.storage.local.get('v2t');
+    for (const line of lines) {
+      const hit = (line.voice || []).map(id => v2t[id]).find(r => typeof r?.text === 'string' && r.text.trim());
+      if (hit) line.text = '[语音] ' + hit.text.trim();
+    }
+  }
+  function describe(row) {
+    const country = row.phone ? v2tCountryOf(row.phone) : '';
+    const zones = row.phone ? (v2tRegionOf(row.phone) || []) : [];
+    const iso = row.phone && typeof v2tIsoOf === 'function' ? v2tIsoOf(row.phone) : '';
+    return {...row, country, iso, zones:zones.slice(0, 2).map(([name, zone]) => [zones.length > 1 ? name : '', zone])};
+  }
+  // 当前 WhatsApp 账号：只用自己号码的摘要区分账号，不把号码本身交出去；label 是最后 4 位，方便你认
+  async function accountOf(me) {
+    const user = String(me || '').split('@')[0];
+    if (!/^\d{5,24}$/.test(user)) return null;
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('yuanqi-crm:' + user)));
+    return {id:Array.from(hash.slice(0, 8), b => b.toString(16).padStart(2, '0')).join(''), label:user.slice(-4)};
+  }
+  const tidy = lines => lines.filter(l => l.t > 0 && typeof l.id === 'string' && /^[\w:.@-]{1,80}$/.test(l.id))
+    .map(({id, role, t, text}) => ({id, role, t, text:clip(text) || '[消息]'}));
+  // 读一位客户的消息。since：只要这个时间之后的；max、days：最多读几条、最远读到几天前
+  async function readHistory(target, chat, opts) {
+    const got = await inPage(target, {op:'history', chat, context:4, marks:MARKS, ...opts});
+    if (got.state !== 'ok') return got;
+    await withTranscripts([...got.lines, ...got.context]);
+    return {...got, lines:tidy(got.lines), context:tidy(got.context)};
+  }
+  // 日常更新：从上次分析到的那条往前多读 10 分钟（重复的本机服务会跳过），最多 120 条
+  async function analyzeOne(target, item, account) {
+    const opts = item.since ? {since:Math.max(0, item.since - 600000), max:120, days:90} : {since:0, max:40, days:90};
+    const got = await readHistory(target, item.chat, opts);
+    if (got.state !== 'ok') return;
+    await post('/crm/memory/feed', {account:account.id, chat:item.chat, mode:'auto', lines:got.lines,
+      context:got.context, coverage:got.coverage});
+  }
+  // 初始化：看板交来一位客户，读最近一年、最多 400 条，交给本机服务从头整理
+  async function memoryRead(tab, chat, read) {
+    const target = {tabId:tab.id, frameIds:[0]};
+    const got = await readHistory(target, chat, {since:0, max:Math.min(400, read?.max || 400),
+      days:Math.min(365, read?.days || 365), ms:45000});
+    if (got.state === 'missing') return {ok:false, error:'WhatsApp 网页版里找不到这个聊天。'};
+    if (got.state !== 'ok') return {ok:false, error:got.detail || '请等待 WhatsApp 加载完成。'};
+    const account = await accountOf(got.me);
+    if (!account) return {ok:false, error:'没能识别当前 WhatsApp 账号，请刷新 WhatsApp 网页版。'};
+    // 只有「[图片]」这类标记、没有一句文字的，交给 AI 也整理不出东西
+    if (!got.lines.some(l => !/^\[[^\]]{1,6}\]$/.test(l.text.trim()))) {
+      return {ok:false, error:got.coverage.unreadable ? '网页版里这位客户的消息还没解密完，请在手机上保持 WhatsApp 联网后再试。' :
+        '网页版里读不到这位客户的文字消息（只有图片、语音等或没有聊天记录）。'};
+    }
+    await post('/crm/memory/feed', {account:account.id, chat, mode:'init', lines:got.lines, context:[],
+      coverage:got.coverage});
+    return {ok:true, count:got.lines.length, coverage:got.coverage};
+  }
+  // —— 询盘分析 ——
+  // 读一位客户的聊天开头（probe）、新消息（recent）或首次来信那天（ai）
+  async function inquiryRead(target, chat, task) {
+    const got = await inPage(target, {op:'inquiry', chat, purpose:task.purpose, before:task.before || 0,
+      since:task.since || 0, dayStart:task.dayStart || 0, ms:task.ms || 20000});
+    if (got.state !== 'ok') return got;
+    await withTranscripts([...got.day, ...got.recent]);
+    return {...got, day:tidy(got.day), recent:tidy(got.recent)};
+  }
+  // 同步时：本机服务挑出来的几个聊天，读完交回去（每次最多 6 个，一个一个读，不拖慢 WhatsApp）
+  async function inquireOne(target, item, account) {
+    const got = await inquiryRead(target, item.chat, item);
+    const body = {account:account.id, chat:item.chat, purpose:item.purpose};
+    if (got.state === 'missing') body.purpose = 'missing';
+    else if (got.state !== 'ok') return;
+    else if (item.purpose === 'probe') Object.assign(body, {read:got.read, day:got.day, recent:got.recent});
+    else body.recent = [...got.day, ...got.recent];
+    await post('/crm/inquiry/feed', body);
+  }
+  // 历史询盘初始化：看板交来一位客户和要做的事（read 只在本机读；ai 读首次来信那天交给 AI 判断质量）
+  async function inquiryJobRead(tab, chat, task) {
+    const target = {tabId:tab.id, frameIds:[0]};
+    const purpose = task?.purpose === 'ai' ? 'ai' : 'probe';
+    const got = await inquiryRead(target, chat, {...task, purpose, ms:30000});
+    if (got.state === 'missing') return {ok:false, error:'WhatsApp 网页版里找不到这个聊天。'};
+    if (got.state !== 'ok') return {ok:false, error:got.detail || '请等待 WhatsApp 加载完成。'};
+    const account = await accountOf(got.me);
+    if (!account) return {ok:false, error:'没能识别当前 WhatsApp 账号，请刷新 WhatsApp 网页版。'};
+    if (purpose === 'probe') {
+      await post('/crm/inquiry/feed', {account:account.id, chat, purpose, job:true, read:got.read, day:got.day,
+        recent:got.recent});
+      return {ok:true, reason:got.read?.reason || ''};
+    }
+    if (!got.day.some(l => l.role === 'customer' && !/^\[[^\]]{1,6}\]$/.test(l.text.trim()))) {
+      return {ok:false, error:'首次来信那天读不到客户的文字消息，保留规则判断。'};
+    }
+    await post('/crm/inquiry/feed', {account:account.id, chat, purpose, job:true, day:got.day});
+    return {ok:true, count:got.day.length};
+  }
+
+  // —— 头像 ——
+  function base64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(out);
+  }
+  // 下载头像并缩小：只认 pps.whatsapp.net，不带 cookie；只缩小不放大，模糊的小图不会被拉大
+  async function shrink(url, size, quality, maxBytes) {
+    const href = new URL(url);
+    if (href.protocol !== 'https:' || href.hostname !== 'pps.whatsapp.net') throw Error('host');
+    const res = await fetch(href.href, {credentials:'omit', cache:'no-store', redirect:'error',
+      referrerPolicy:'no-referrer', signal:AbortSignal.timeout(10000)});
+    if (!res.ok) throw Object.assign(Error('HTTP ' + res.status), {status:res.status});
+    const blob = await res.blob();
+    if (!/^image\/(jpeg|png|webp)$/.test(blob.type) || blob.size > 4e6) throw Error('type');
+    const bmp = await createImageBitmap(blob);
+    try {
+      const scale = Math.min(1, size / Math.max(bmp.width, bmp.height));
+      const w = Math.max(1, Math.round(bmp.width * scale)), h = Math.max(1, Math.round(bmp.height * scale));
+      const canvas = new OffscreenCanvas(w, h);
+      canvas.getContext('2d').drawImage(bmp, 0, 0, w, h);
+      for (const q of [quality, quality - 0.12, quality - 0.24]) {
+        const out = await canvas.convertToBlob({type:'image/jpeg', quality:q});
+        if (out.size <= maxBytes) return base64(await out.arrayBuffer());
+      }
+      throw Error('size');
+    } finally { bmp.close?.(); }
+  }
+  // 看板交来要看的几位（只有屏幕上看得到、缓存过期或没有的）；large：点开大图时只取这一位的大图
+  async function avatarsRead(tab, list, large) {
+    const target = {tabId:tab.id, frameIds:[0]};
+    const want = new Map(list.map(x => [x.chat, x]));
+    const got = await inPage(target, {op:'avatars', chats:[...want.keys()].map(chat => ({chat}))});
+    if (got.state !== 'ok') return {ok:false, error:got.detail || '请等待 WhatsApp 加载完成。'};
+    const account = await accountOf(got.me);
+    if (!account) return {ok:false, error:'没能识别当前 WhatsApp 账号，请刷新 WhatsApp 网页版。'};
+    const items = [];
+    for (const r of got.items || []) {
+      const ask = want.get(r.chat);
+      if (!ask || !['ok', 'none', 'fail'].includes(r.state)) continue;     // 找不到聊天、网页版不支持：缓存不动
+      if (r.state !== 'ok') { items.push({chat:r.chat, state:r.state}); continue; }
+      const tag = /^[\w.:-]{1,64}$/.test(r.tag || '') ? r.tag : '';
+      const changed = !ask.have || !tag || tag !== ask.tag;
+      if (!large && !changed) { items.push({chat:r.chat, state:'same', tag}); continue; }
+      try {
+        const item = {chat:r.chat, state:'ok', ...(tag ? {tag} : {})};
+        if (changed) item.small = await shrink(r.small, 144, 0.86, 78000);
+        if (large) item.large = await shrink(r.large, 640, 0.88, 440000);
+        items.push(item);
+      } catch (err) {
+        items.push({chat:r.chat, state:err.status === 404 ? 'none' : 'fail'});
+      }
+    }
+    const avatars = {};
+    for (let i = 0; i < items.length; i += 4) {
+      Object.assign(avatars, (await post('/crm/avatars', {account:account.id, items:items.slice(i, i + 4)})).avatars);
+    }
+    return {ok:true, account:account.id, avatars};
+  }
+
+  // 同步没完成时，把原因（不含客户资料）记进本机服务日志，方便排查
+  const report = (stage, detail) =>
+    post('/crm/status', {error:(stage + '：' + String(detail || '')).slice(0, 200)}).catch(() => {});
+  function sync(target) {
+    if (syncing) return syncing;
+    syncing = (async () => {
+      const list = await inPage(target, {op:'list', days:90, marks:MARKS}).catch(err => {
+        report('读聊天列表', err.message === 'page' ? '页面没有返回结果' : err.message);
+        throw err;
+      });
+      if (list.state !== 'ok') {
+        report('读聊天列表', list.state + ' ' + (list.detail || ''));
+        return {ok:false, error:list.detail || '请等待 WhatsApp 加载完成。'};
+      }
+      const account = await accountOf(list.me);
+      const older = Array.isArray(list.older) ? list.older.filter(p => Array.isArray(p) && CHAT.test(p[0])).slice(0, 3000) : [];
+      const reply = await post('/crm/sync', {chats:list.rows.map(describe), days:90, older, ...(account ? {account} : {})}).catch(err => {
+        if (err.status !== 403) report('上传到本机服务', err.message);
+        throw err;
+      });
+      await chrome.storage.local.set({crmSynced:Date.now()});
+      const picks = account ? (reply.analyze || []).filter(x => CHAT.test(x?.chat) && Number.isFinite(x.since)) : [];
+      for (const item of picks.slice(0, 2)) {
+        try { await analyzeOne(target, item, account); } catch (err) { if (err.status === 401) break; }
+      }
+      // 询盘分析：核对新聊天从哪天开始（只在本机读，不调用 AI）
+      const inquire = account ? (reply.inquire || []).filter(x => CHAT.test(x?.chat) &&
+        ['probe', 'recent'].includes(x.purpose)) : [];
+      for (const item of inquire.slice(0, 6)) {
+        try { await inquireOne(target, item, account); } catch {}
+      }
+      return {ok:true, count:list.rows.length, partial:list.partial === true};
+    })().finally(() => { syncing = null; });
+    return syncing;
+  }
+  async function whatsappTab() {
+    const tabs = await chrome.tabs.query({url:'https://web.whatsapp.com/*'});
+    return tabs.sort((a, b) => (b.active - a.active) || ((b.lastAccessed || 0) - (a.lastAccessed || 0)))[0] || null;
+  }
+  async function withTab(fn) {
+    const tab = await whatsappTab();
+    if (!tab) return {ok:false, noTab:true, error:'请先打开 WhatsApp 网页版（web.whatsapp.com）并保持登录。'};
+    return fn(tab);
+  }
+  async function openChat(tab, chat) {
+    const res = await inPage({tabId:tab.id, frameIds:[0]}, {op:'open', chat});
+    await chrome.tabs.update(tab.id, {active:true});
+    await chrome.windows.update(tab.windowId, {focused:true}).catch(() => {});
+    if (res.state === 'opened') return {ok:true};
+    return {ok:false, error:res.state === 'missing' ? 'WhatsApp 里找不到这个聊天，请在左侧搜索客户名字或号码。' :
+      res.state === 'starting' ? 'WhatsApp 还在加载，请稍后再点。' : '没能自动打开，请在 WhatsApp 左侧搜索这个客户。'};
+  }
+  // 打开或切回同一个工作台标签页。target：进哪一页（首页、某位客户的档案或报价）。只改地址里 # 后面的部分，
+  // 看板不会重新加载，原来列表的筛选、选中和滚动位置都保留。
+  const VIEWS = new Set(['home', 'today', 'quotes', 'revive', 'all']);
+  function hashOf(target) {
+    const view = VIEWS.has(target?.view) ? target.view : 'home';
+    const parts = ['view=' + view];
+    if (CHAT.test(target?.chat || '')) parts.push('chat=' + encodeURIComponent(target.chat));
+    if (['tasks', 'quotes', 'intent', 'profile'].includes(target?.tab)) parts.push('tab=' + target.tab);
+    parts.push('t=' + Date.now().toString(36));
+    return '#' + parts.join('&');
+  }
+  async function openBoard(target) {
+    const open = await chrome.tabs.query({url:BOARD + '*'}).catch(() => []);
+    const url = BOARD + hashOf(target);
+    if (open[0]) {
+      await chrome.tabs.update(open[0].id, {active:true, url});
+      await chrome.windows.update(open[0].windowId, {focused:true}).catch(() => {});
+    } else {
+      await chrome.tabs.create({url});
+    }
+    return {ok:true};
+  }
+
+  // —— 聊天侧栏 ——
+  async function get(path) {
+    const response = await fetch(CRM_SERVER + path, {headers:{'X-V2T':'1'}, cache:'no-store', redirect:'error',
+      signal:AbortSignal.timeout(8000)});
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw Object.assign(Error(data.error || 'HTTP ' + response.status), {status:response.status});
+    return data;
+  }
+  // 现在打开的聊天：只认唯一的单聊；账号用自己号码的摘要
+  async function activeOf(target) {
+    const got = await inPage(target, {op:'active'});
+    const account = await accountOf(got.me);
+    return {...got, account:account?.id || ''};
+  }
+  async function card(target, want) {
+    const now = await activeOf(target);
+    if (now.state !== 'ok') return {ok:true, state:now.state};
+    if (!now.account) return {ok:true, state:'account'};
+    if (want && want !== now.chat) return {ok:true, state:'moved', chat:now.chat};      // 你已经切到别的聊天
+    try {
+      const data = await get('/crm/card?chat=' + encodeURIComponent(now.chat) + '&account=' + now.account);
+      return {ok:true, state:'ok', chat:now.chat, account:now.account, card:data};
+    } catch (err) {
+      return {ok:false, state:err.status ? 'error' : 'offline', chat:now.chat,
+        error:err.status ? err.message : '连不上本机服务，正在重连。没有保存任何内容。'};
+    }
+  }
+  // 侧栏能做的改动：承诺、对客报价（不含成本）、还价、意向依据、备注、跟进日、本轮已处理、立即识别。内部核算不在其中。
+  const SAVES = {
+    task:['add', 'done', 'undo', 'confirm', 'reschedule', 'setdate', 'snooze', 'cancel', 'ignore'],
+    quote:['add', 'confirm', 'ignore'],
+    talk:['add'],
+    intent:['ignore', 'restore', 'reviewed'],
+  };
+  const UPDATE_KEYS = new Set(['note', 'next', 'handled', 'rescore']);
+  async function cardSave(target, msg) {
+    const chat = msg.chat;
+    const now = await activeOf(target);
+    // 保存前再核对一次：还是这个账号、这个单聊
+    if (now.state !== 'ok' || now.chat !== chat || !now.account || now.account !== msg.account) {
+      return {ok:false, error:'聊天已经切换或账号不一致，没有保存。请回到原来的聊天再试。'};
+    }
+    const body = msg.body && typeof msg.body === 'object' ? msg.body : {};
+    try {
+      if (msg.kind === 'update') {
+        const keys = Object.keys(body);
+        if (!keys.length || !keys.every(k => UPDATE_KEYS.has(k))) return {ok:false, error:'不支持的操作。'};
+        await post('/crm/update', {chat, ...body});
+        if (body.rescore) syncSoon(target);
+        return {ok:true};
+      }
+      if (!SAVES[msg.kind]?.includes(body.op)) return {ok:false, error:'不支持的操作。'};
+      const clean = {...body};
+      if (msg.kind === 'quote') {
+        // 侧栏只能记对客字段
+        const q = clean.quote || {};
+        clean.quote = Object.fromEntries(Object.entries(q).filter(([k]) =>
+          ['vehicle', 'brand', 'config', 'drive', 'qty', 'currency', 'lines', 'total', 'extras', 'discount', 'terms', 'port',
+            'payment', 'lead', 'valid'].includes(k)));
+      }
+      delete clean.kind;
+      const res = await post('/crm/wb', {...clean, kind:msg.kind, chat, account:now.account});
+      return {ok:true, item:res.item};
+    } catch (err) {
+      return {ok:false, error:err.status ? err.message : '连不上本机服务，没有保存。服务恢复后再点一次。'};
+    }
+  }
+  let soon = null;
+  function syncSoon(target) {
+    clearTimeout(soon);
+    soon = setTimeout(() => sync(target).catch(() => {}), 1500);
+  }
+  chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+    if (msg?.type !== 'crm' || sender.id !== chrome.runtime.id) return;
+    const fromWhatsApp = sender.origin === 'https://web.whatsapp.com' && sender.frameId === 0 &&
+      Number.isInteger(sender.tab?.id);
+    const fromBoard = typeof sender.url === 'string' && sender.url.startsWith(BOARD);
+    let task;
+    if (fromWhatsApp && msg.action === 'sync') {
+      task = sync({tabId:sender.tab.id, ...(sender.documentId ? {documentIds:[sender.documentId]} : {frameIds:[0]})});
+    } else if (fromWhatsApp && msg.action === 'board') {
+      task = openBoard(msg.target);
+    } else if (fromWhatsApp && msg.action === 'card') {
+      const target = {tabId:sender.tab.id, ...(sender.documentId ? {documentIds:[sender.documentId]} : {frameIds:[0]})};
+      task = card(target, typeof msg.chat === 'string' && CHAT.test(msg.chat) ? msg.chat : '');
+    } else if (fromWhatsApp && msg.action === 'card-save' && typeof msg.chat === 'string' && CHAT.test(msg.chat)) {
+      const target = {tabId:sender.tab.id, ...(sender.documentId ? {documentIds:[sender.documentId]} : {frameIds:[0]})};
+      task = cardSave(target, msg);
+    } else if (fromBoard && msg.action === 'sync') {
+      task = withTab(tab => sync({tabId:tab.id, frameIds:[0]}));
+    } else if (fromBoard && msg.action === 'open' && typeof msg.chat === 'string' && CHAT.test(msg.chat)) {
+      task = withTab(tab => openChat(tab, msg.chat));
+    } else if (fromBoard && msg.action === 'memory-read' && typeof msg.chat === 'string' && CHAT.test(msg.chat)) {
+      task = withTab(tab => memoryRead(tab, msg.chat, msg.read));
+    } else if (fromBoard && msg.action === 'inquiry-read' && typeof msg.chat === 'string' && CHAT.test(msg.chat)) {
+      task = withTab(tab => inquiryJobRead(tab, msg.chat, msg.task || {}));
+    } else if (fromBoard && msg.action === 'avatars' && Array.isArray(msg.chats)) {
+      const list = msg.chats.filter(x => CHAT.test(x?.chat)).slice(0, msg.large ? 1 : 12)
+        .map(x => ({chat:x.chat, tag:typeof x.tag === 'string' ? x.tag : '', have:x.have === true}));
+      task = withTab(tab => avatarsRead(tab, list, msg.large === true));
+    } else {
+      return;
+    }
+    task.then(reply, err => reply({ok:false, error:err?.message === 'page' ?
+      '请刷新 WhatsApp 网页版后再试。' : '没有完成：' + (err?.message || '请确认 WhatsApp 网页版和本机服务都在运行。')}));
+    return true;
+  });
+})();

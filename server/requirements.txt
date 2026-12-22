@@ -1,7 +1,9 @@
-# 本机服务依赖。由 install.sh 安装到项目里的 .venv。
+# 本机服务依赖。由 install.sh / install-windows.bat 安装到项目里的 .venv。
 faster-whisper>=1.1,<2
-requests>=2.31
-PyJWT[crypto]>=2.8
-# 图库缩略图和 HEIC（苹果手机照片）转换
+requests>=2.31,<3
+PyJWT[crypto]>=2.8,<3
+# Windows 没有系统时区库：客户当地时间、跟进提醒要用
+tzdata>=2024.1
+# 图库缩略图和 HEIC（苹果手机照片）转换（Mac 用系统自带的 sips，Windows 用这两个）
 pillow>=10
 pillow-heif>=0.16

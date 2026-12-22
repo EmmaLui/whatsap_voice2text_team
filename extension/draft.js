@@ -51,37 +51,10 @@
 
   const bar = make('div', 'v2td-bar');
   bar.setAttribute('role', 'group');
-  bar.setAttribute('aria-label', 'ChatGPT 草稿助手');
+  bar.setAttribute('aria-label', 'AI 草稿助手');
   const brand = make('span', 'v2td-brand', '✦');
-  brand.title = 'ChatGPT 草稿助手';
+  brand.title = 'AI 草稿助手';
   bar.append(brand);
-  // 没连接 ChatGPT 时显示，点了打开登录页；连上以后自动隐藏
-  const connect = button(bar, '连接 ChatGPT', () => chrome.runtime.sendMessage({ type: 'settings' }), 'v2td-connect');
-  connect.hidden = true;
-  let ready = null, service = true, checkedAt = 0, checking = null;
-  function checkAccount(force = false) {
-    if (checking) return checking;
-    if (!force && Date.now() - checkedAt < 5000) return Promise.resolve();
-    checkedAt = Date.now();
-    checking = chrome.runtime.sendMessage({ type: 'account' }).then(a => {
-      if (!a) return;
-      ready = a.ready;
-      service = a.service;
-      connect.hidden = a.ready;
-      connect.textContent = a.service ? '连接 ChatGPT' : '本机服务未运行';
-      connect.title = a.service
-        ? '英文 / 法语 / 斯语 / 润色和「译中」要用你自己的 ChatGPT 账号。点这里登录，语音转文字不需要。'
-        : '本机服务没有运行，语音转文字和翻译都用不了。点这里查看怎么启动。';
-    }).catch(() => {}).finally(() => { checking = null; });
-    return checking;
-  }
-  function nudge() {
-    connect.classList.remove('v2td-nudge');
-    void connect.offsetWidth;
-    connect.classList.add('v2td-nudge');
-  }
-  window.addEventListener('focus', () => checkAccount());
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkAccount(); });
   const SHORT = { en: '英文', fr: '法语', sw: '斯语', polish: '润色' };
   const quick = {};
   for (const [mode, label] of Object.entries(MODES)) {
@@ -112,9 +85,9 @@
   clearUndo();
 
   const dialog = make('dialog', 'v2td-dialog');
-  dialog.setAttribute('aria-label', 'ChatGPT 草稿预览');
+  dialog.setAttribute('aria-label', 'AI 草稿预览');
   const heading = make('div', 'v2td-head');
-  heading.append(make('strong', '', '✦  ChatGPT 草稿助手'));
+  heading.append(make('strong', '', '✦  AI 草稿助手'));
   const cancel = () => { session = null; dialog.close(); original.value = preview.value = ''; };
   button(heading, '关闭', cancel, 'v2td-link');
   const modes = make('div', 'v2td-modes');
@@ -146,7 +119,7 @@
       notice.textContent = '已复制。';
     } catch {
       preview.select();
-      notice.textContent = '已选中结果，请按 ⌘C（Windows 按 Ctrl+C）复制。';
+      notice.textContent = '已选中结果，请使用 ⌘C 复制。';
     }
   }, 'v2td-link');
   const generate = button(actions, '生成', run, 'v2td-secondary');
@@ -198,7 +171,7 @@
     session.generated = false;
     preview.value = '';
     settings.hidden = true;
-    notice.textContent = '只将本次原文交给 ChatGPT。确认填入后，由你手动发送。';
+    notice.textContent = '只将本次原文交给 AI。确认填入后，由你手动发送。';
     update();
   }
   original.addEventListener('input', resetPreview);
@@ -232,7 +205,7 @@
     if (!sameChat(s)) return cancel();
     s.busy = true;
     settings.hidden = true;
-    notice.textContent = 'ChatGPT 正在处理草稿…';
+    notice.textContent = 'AI 正在处理草稿…';
     update();
     try {
       if (!s.versions[s.mode]) {
@@ -306,12 +279,6 @@
     const target = snapshot(editor);
     const text = target.before.trim();
     if (!text) { say('先在输入框里写好中文，再点语言', 3000); editor.focus(); return; }
-    if (ready === false) await checkAccount(true);
-    if (ready === false) {
-      say(service ? '先点左边的「连接 ChatGPT」登录你的账号' : '本机服务没有运行，点左边的按钮看怎么启动', 6000);
-      nudge();
-      return;
-    }
     if (editor.querySelector('[data-mention-jid], [data-lexical-decorator]')) return open(mode);
     directBusy = true;
     const btn = quick[mode];
@@ -326,7 +293,6 @@
       output = result.output.trim();
     } catch (err) {
       say(/fetch/i.test(err.message) ? '连不上本机翻译服务，请稍后重试' : err.message, 8000);
-      checkAccount(true);
       return done();
     }
     // 等待期间换了聊天或改了草稿：不覆盖，改用预览窗口让你复制
@@ -401,7 +367,7 @@
     if (undo && (!sameChat(undo) || read(editor) !== undo.after)) clearUndo();
     if (!editor) { bar.remove(); return; }
     const footer = editor.closest('footer');
-    if (bar.parentNode !== footer) { footer.prepend(bar); checkAccount(); }
+    if (bar.parentNode !== footer) footer.prepend(bar);
     if (!dialog.isConnected) document.body.append(dialog);
   }
   new MutationObserver(() => {

@@ -7,7 +7,7 @@ async function v2tRunJob(request, progress) {
       error: err.message, retryable: true
     }));
     if (!response?.ok) {
-      // ChatGPT 请求可能已经消耗额度，绝不自动重发 POST。查询进度可以重试。
+      // AI 请求可能已经消耗额度，绝不自动重发 POST。查询进度可以重试。
       if (['enhance', 'draft', 'incoming'].includes(request.type) || (response && !response.retryable) || ++failures > 3) {
         throw Error(response?.error || '本机服务没有响应');
       }

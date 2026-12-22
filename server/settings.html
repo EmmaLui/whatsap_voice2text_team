@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="same-origin">
-  <title>ChatGPT 翻译 · WhatsApp 语音转文字</title>
+  <title>WhatsApp 翻译助手 · 连接模型</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -38,7 +38,7 @@
       font: 15px/1.65 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
       overflow-wrap: anywhere;
     }
-    main { width: min(560px, 100% - 32px); margin: clamp(28px, 9vh, 100px) auto 36px }
+    main { width: min(640px, 100% - 32px); margin: clamp(28px, 9vh, 100px) auto 36px }
     header, .row, footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
     header { color: var(--accent); font-weight: 650; gap: 8px; margin-bottom: 18px }
     .row { justify-content: space-between }
@@ -100,6 +100,18 @@
     footer a { color: var(--muted) }
     dialog { width: min(410px, 100% - 32px) }
     dialog::backdrop { background: #0c201e66 }
+    input:not([type=hidden]) { display:block; background:var(--bg); color:var(--ink); width:100%; border-radius:10px; padding:11px; font:inherit; border:1px solid var(--line) }
+    .field { display:block; margin:12px 0 4px; font-size:14px; font-weight:600 }
+    #mode { margin:16px 0; padding:14px 16px; background:var(--mint); color:var(--accent); border-radius:14px; font-weight:600 }
+    #guide { font-size:14px; margin:12px 0; line-height:1.8 }
+    #guide strong { color:var(--ink) }
+    .primary { background:var(--accent); color:var(--paper) }
+    .primary:hover { background:var(--accent); opacity:.86 }
+    code { font-size:.95em }
+    #apiSummary {font-weight:600; color:var(--accent)}
+    #apiRemove {color:var(--warn)}
+    #apiFields p {font-size:14px}
+    summary {cursor:pointer;color:var(--accent)}
   </style>
 </head>
 <body>
@@ -108,17 +120,44 @@
       <svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
         <path d="M3 10v4m4.5-8v12M12 3v18m4.5-13v8m4.5-6v4"/>
       </svg>
-      WhatsApp 语音转文字
+      WhatsApp 翻译助手 · 同事版
     </header>
     <div class="row">
-      <h1>ChatGPT 翻译</h1>
+      <h1>连接自己的模型</h1>
       <span id="status" role="status">正在读取账号…</span>
     </div>
-    <p>开启「译中」后，ChatGPT 会自动把屏幕上可见的外文消息翻成中文：单聊里客户的来信，以及你发出的每一条消息（包括群聊里你发的）。语音由本机转写、Google 翻译，也可点「用 ChatGPT 翻译」。输入框上方还能把草稿译成英文、法语，或用原语言润色。</p>
+    <p id="mode"></p>
+    <p>来信译中（结合上文理解）、语音翻译、草稿、客户记忆和询盘分析都使用你选定的模型。仅使用获公司允许的服务，可能消耗自己的套餐额度或产生 API 费用。模型没连上或出错时，来信和语音先显示谷歌机器翻译并标明。</p>
     <p id="notice" role="status"></p>
     <p id="error" class="error" role="alert"></p>
     <button id="retry" hidden>重新加载</button>
-    <section aria-label="ChatGPT 账号设置">
+    <section>
+      <label class="field" for="provider" style="margin-top:0">选择连接方式</label>
+      <select id="provider">
+        <option value="chatgpt">登录自己的 ChatGPT</option>
+        <option value="muse">Muse AI（Meta）</option>
+        <option value="deepseek">DeepSeek API</option>
+        <option value="openai">OpenAI API</option>
+        <option value="qwen">通义千问 · 百炼 API</option>
+        <option value="ollama">本机 Ollama</option>
+        <option value="other">其他兼容 OpenAI Chat Completions 的接口</option>
+      </select>
+      <div id="apiFields" hidden>
+        <p id="apiSummary"></p>
+        <p id="hint"></p>
+        <p id="museHelp" hidden><a href="https://dev.meta.ai/docs/authentication" target="_blank" rel="noopener noreferrer">如何创建 Meta Model API Key</a> · <a href="https://dev.meta.ai/docs/muse-ember" target="_blank" rel="noopener noreferrer">模型与计费说明</a></p>
+        <label class="field" for="base">接口地址 · Base URL</label>
+        <input id="base" type="url" placeholder="https://…/v1" autocomplete="off" spellcheck="false">
+        <label class="field" for="model">模型 ID</label>
+        <input id="model" placeholder="以服务商控制台为准" autocomplete="off" spellcheck="false">
+        <label class="field" for="key">本人 API Key</label>
+        <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="仅在本次启动期间使用">
+        <p>请核对地址，密钥会发送给上面的服务商。测试会发送一句 Hello。关闭本机服务后需重新填写密钥，接口失败不会自动改用其他账号。</p>
+        <button class="primary" id="apiSave">测试并启用</button>
+        <button id="apiRemove" hidden>断开 API 并清除本次密钥</button>
+      </div>
+      <div id="chatFields" style="margin-top:16px">
+
       <div id="accounts" hidden>
         <div class="row">
           <label for="profiles">当前账号</label>
@@ -137,10 +176,17 @@
         <button id="disconnect" hidden>断开连接</button>
         <button id="cancel" hidden>取消添加</button>
       </div>
-      <aside>
-        <strong>哪些内容会发给 OpenAI？</strong>
-        <p>「译中」独立运行，会逐条提交可见的外文消息正文（单聊的客户来信，以及你发出的消息，包括群聊里你发的），包括已有聊天和上翻查看的历史消息。手动翻译或润色时提交所选语音的转写文字或本次草稿。不会附加联系人字段、聊天列表或音频。正文可能包含个人信息。</p>
-      </aside>
+      </div>
+    </section>
+    <section>
+      <h2>连接后怎么用</h2>
+      <p id="guide"><strong>1　加载插件</strong>　在 Chrome 地址栏输入 <code>chrome://extensions</code>，打开开发者模式，选择「加载已解压的扩展程序」，选中下载文件夹里的 <code>extension</code> 子文件夹。<br>
+      <strong>2　刷新 WhatsApp</strong>　本机服务要一直运行（用启动文件打开的，不要关掉启动窗口）。升级后请先重新加载扩展，再刷新 WhatsApp。切换模型后也请刷新。<br>
+      <strong>3　来信译中</strong>　输入框上方点「译中」开启。单聊里的外文消息（客户来信和你发出的）会连同前面最多 8 条消息一起交给模型理解，再译成中文，能纠正语音输入的同音词和打错字。<br>
+      <strong>4　写给客户</strong>　在输入框写中文，点「英文」「法语」「斯语」或「润色」，输入框里的文字会换成译文。核对后由你手动发送。<br>
+      <strong>5　图库和客户看板</strong>　点按钮栏的「图库」把常发的图片存成图库，一键发给当前聊天；点「客户」打开客户看板，看谁在等你回复、谁该跟进。</p>
+      <details><summary>哪些内容会交给模型？</summary>
+      <p>开启译中后，当前可见的单聊外文消息会逐条提交，同时附上同一单聊里这条之前最多 8 条消息的正文作上文（号码样的长数字先遮掉），不发名字和号码。启用语音版会在本机识别语音，再把外文转写和上文交给模型。手动生成草稿时提交本次草稿。客户看板开着「AI 记忆分析」时，会提交客户新增的聊天文字（号码、邮箱先遮掉）。询盘分析的 AI 深度分析只在你确认后调用一次，只发汇总数字。模型没完成时，来信和语音的这一条正文会交给谷歌翻译。插件不会自动发送任何消息。正文可能含有个人信息。</p></details>
     </section>
     <footer>
       <a href="https://openai.com/policies/sign-in-with-chatgpt-terms/" target="_blank" rel="noopener noreferrer">使用 ChatGPT 登录的条款</a>
@@ -150,7 +196,7 @@
   </main>
   <dialog id="welcome" aria-labelledby="title" aria-describedby="usage">
     <h2 id="title">正在使用 ChatGPT 套餐</h2>
-    <p id="usage">使用 ChatGPT 翻译或润色会消耗当前账号的套餐额度或可用点数。你可以在 ChatGPT 设置中<a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">查看和管理额度</a>。</p>
+    <p id="usage">使用 ChatGPT 翻译、润色或分析客户记忆会消耗当前账号的套餐额度或可用点数。你可以在 ChatGPT 设置中<a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">查看和管理额度</a>。</p>
     <p id="welcomeError" class="error" role="alert"></p>
     <button class="primary" id="gotIt" autofocus>知道了</button>
   </dialog>
@@ -158,18 +204,59 @@
     "use strict";
     const el = id => document.getElementById(id);
     let account, busy = false;
+    const presets = {
+      muse:["https://api.meta.ai/v1", "muse-ember-1.1", "默认使用 Muse Ember 1.1 快速翻译。请填写本人的 Meta Model API Key，不要填 Muse 登录密码。API 按量计费，请先核对项目费用。"],
+      deepseek:["https://api.deepseek.com", "deepseek-flash", "填写 DeepSeek 开放平台的个人 API Key。"],
+      openai:["https://api.openai.com/v1", "gpt-4.1-mini", "OpenAI API 独立计费。要用 ChatGPT 套餐，请选第一项。"],
+      qwen:["", "qwen-flash", "从百炼工作空间复制对应区域的 OpenAI 兼容 Base URL，并确认模型 ID。"],
+      ollama:["http://127.0.0.1:11434/v1", "", "先启动本机 Ollama，填入已下载的模型名称。密钥可留空。"],
+      other:["", "", "填写可信服务商的 HTTPS 地址。助手会追加 /chat/completions，仅支持文本接口。"]
+    };
+    function choose() {
+      const value = el("provider").value;
+      el("apiFields").hidden = value === "chatgpt";
+      el("chatFields").hidden = value !== "chatgpt";
+      el("museHelp").hidden = value !== "muse";
+      el("key").value = "";
+      const [base, model, hint] = presets[value] || ["", "", ""];
+      el("base").value = base;
+      el("model").value = model;
+      el("hint").textContent = hint;
+      el("base").readOnly = Boolean(base);
+    }
+    el("provider").onchange = choose;
+    el("base").oninput = () => { el("key").value = ""; };
+    el("apiSave").onclick = async () => {
+      const data = {base:el("base").value, model:el("model").value, key:el("key").value};
+      el("key").value = "";
+      el("apiSave").textContent = "正在测试…";
+      try { await refresh("/api-save", data); }
+      finally { el("apiSave").textContent = "测试并启用"; }
+    };
+    el("apiRemove").onclick = () => refresh("/api-remove", "");
+    window.addEventListener("pagehide", () => { el("key").value = ""; });
 
     function lock(value) {
       busy = value;
-      document.querySelectorAll("select, button").forEach(control => { control.disabled = value; });
+      document.querySelectorAll("select, button, input").forEach(control => { control.disabled = value; });
     }
 
     function render(adding = false) {
       const profiles = account.profiles;
       const current = profiles.find(item => item.id === account.active);
       const ready = current?.connected && current.sharing && !current.reconnect;
-      el("status").textContent = ready ? "已启用" : current?.connected ? "待授权" : "未连接";
-      el("status").classList.toggle("ready", Boolean(ready));
+      el("mode").textContent = account.voice ? "文字与语音已就绪 · 音频在本机识别" : "当前为文字版 · 可从启动菜单安装语音";
+      el("status").textContent = account.api ? "API 已连接 · " + account.api.model : ready ? "ChatGPT 已连接" : current?.connected ? "待授权" : "未连接";
+      el("status").classList.toggle("ready", Boolean(ready || account.api));
+      el("apiRemove").hidden = !account.api;
+      el("apiSummary").textContent = account.api ? "正在使用 " + account.api.model + " · " + account.api.base : "";
+      if (account.api && el("provider").value === "chatgpt") {
+        const base = account.api.base;
+        el("provider").value = Object.keys(presets).find(k => presets[k][0] === base) || "other";
+        choose();
+        el("base").value = base;
+        el("model").value = account.api.model;
+      }
       el("notice").textContent = account.notice || "";
       el("accounts").hidden = adding || !profiles.length;
       const options = profiles.map(item => new Option(item.label, item.id));
@@ -189,7 +276,7 @@
       el("connect").querySelector("button").classList.toggle("primary", !ready || adding);
       if (adding || !current?.connected) {
         el("plan").textContent = adding ? "添加 ChatGPT 账号" : "连接 ChatGPT 账号";
-        el("details").textContent = "前往 OpenAI 登录，允许插件使用你的 ChatGPT 套餐。翻译和润色会消耗套餐额度或可用点数。";
+        el("details").textContent = "前往 OpenAI 登录，允许插件使用你的 ChatGPT 套餐。翻译、润色和客户记忆分析会消耗套餐额度或可用点数。";
       } else if (current.reconnect) {
         el("plan").textContent = "上次登录验证失败";
         el("details").textContent = "请用原账号重新连接，完成后回到 WhatsApp 重试。无需断开或删除账号。";
@@ -198,17 +285,17 @@
         el("details").textContent = "你已登录，但尚未授权使用套餐额度。请再次登录并允许使用额度，才能用 ChatGPT 翻译。";
       } else {
         el("plan").textContent = "正在使用 ChatGPT 套餐";
-        el("details").textContent = "翻译和润色会消耗套餐额度或可用点数。可在 WhatsApp 输入框上方暂停「译中」。";
+        el("details").textContent = "翻译、润色和客户记忆分析会消耗套餐额度或可用点数。可在 WhatsApp 输入框上方暂停「译中」。";
       }
-      if (ready && account.welcome && !el("welcome").open) el("welcome").showModal();
+      if (!account.api && ready && account.welcome && !el("welcome").open) el("welcome").showModal();
     }
 
     async function request(path, profile) {
-      const init = { headers: { "X-V2T": "1" }, cache: "no-store", signal: AbortSignal.timeout(30000) };
+      const init = { headers: { "X-V2T": "1" }, cache: "no-store", signal: AbortSignal.timeout(105000) };
       if (profile !== undefined) {
         init.method = "POST";
         init.headers["Content-Type"] = "application/json";
-        init.body = JSON.stringify({ profile });
+        init.body = JSON.stringify(path === "/api-save" ? profile : { profile });
       }
       const response = await fetch(path, init);
       const data = await response.json();

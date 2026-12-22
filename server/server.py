@@ -1,4 +1,4 @@
-"""WhatsApp 语音、来信、草稿翻译及客户初筛。不保存音频或在日志中写入原文。"""
+"""WhatsApp 语音、来信、草稿翻译和客户看板。不保存音频或在日志中写入原文。"""
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,20 +16,33 @@ import urllib.request
 import threading
 import time
 
-from faster_whisper import WhisperModel, decode_audio
+try:
+    from faster_whisper import WhisperModel, decode_audio
+except ImportError:  # 同事版选了文字版、没装语音组件
+    WhisperModel = decode_audio = None
 
 if __package__:
     from .chatgpt import ChatGPT, Problem
-    from . import albums
+    from . import albums, crm, edition
 else:
     from chatgpt import ChatGPT, Problem
     import albums
+    import crm
+    import edition
+if edition.TEAM:  # 同事版：ChatGPT 之外还能用自己的接口
+    if __package__:
+        from .providers import Translator
+    else:
+        from providers import Translator
 
 HOST = "127.0.0.1"
-PORT = 8765
+PORT = edition.PORT
 APP = Path(__file__).resolve().parent
 BASE = f"http://{HOST}:{PORT}"
 MAX_BYTES = 30 * 1024 * 1024
+MAX_SYNC = 2 * 1024 * 1024
+EXTENSION = re.compile(r"chrome-extension://[a-p]{32}")
+COUNTRY = re.compile(r"[\u4e00-\u9fff（）]{1,12}")
 ASR_NAME = os.environ.get("V2T_MODEL", "small")
 LANGS = os.environ.get("V2T_LANGS", "en,fr,sw,pt,ar,es,zh").split(",")
 # 非洲口音英语偶尔会被误判成斯瓦希里语：斯瓦希里语要有过半把握才采用
@@ -37,32 +50,91 @@ CAUTIOUS = {"sw": 0.5}
 # 用于口音和专有名词提示。识别结果始终按原样展示。
 HOTWORDS = ("truck sales, car dealer, business, company, partnership, right-hand drive, "
             "left-hand drive, tractor head, dump truck, trailer, HOWO, SHACMAN, Sinotruk")
+# 拿不准语言时，第一遍可能把斯瓦希里语按英语等拼写记下来；看到这些斯语词才在本机按斯语再听一遍
+SW_CLUE = re.compile(r"\b(?:habari|a[sç]ante|tafadhali|naomba|ningependa|nahitaji|ninahitaji|nataka|ninataka|"
+                     r"mnaweza|unaweza|shilingi|malori|magari|ngapi|bei\s+(?:ya\w*|gani|ni))\b", re.I)
+# 斯语重听时的提示词：只放专有名词和行业词，不放整句，免得提示的话被写进识别结果
+SW_HOTWORDS = "HOWO, SHACMAN, Sinotruk, lori, malori, gari, magari, bei, shilingi, Dar es Salaam, Mombasa"
+CJK = re.compile(r"[\u4e00-\u9fff]")
+# 来信译中可带的上文（1.23.0）：同一单聊里前几条，只有「客户 / 我方」和正文
+CONTEXT_MAX, CONTEXT_EACH, CONTEXT_TOTAL = 8, 600, 5000
+
+
+def check_context(items):
+    if not isinstance(items, list) or len(items) > CONTEXT_MAX:
+        raise ValueError("context")
+    total = 0
+    out = []
+    for item in items:
+        if not isinstance(item, dict) or set(item) != {"who", "text"} or item["who"] not in ("c", "m") \
+                or not isinstance(item["text"], str) or not item["text"].strip() or len(item["text"]) > CONTEXT_EACH:
+            raise ValueError("context")
+        total += len(item["text"])
+        out.append({"who": item["who"], "text": item["text"].strip()})
+    if total > CONTEXT_TOTAL:
+        raise ValueError("context")
+    return tuple(out)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("v2t")
 
 
 def recognize(model, data):
-    audio = decode_audio(io.BytesIO(data), sampling_rate=16000)
+    decode = decode_audio
+    if decode is None:  # 同事版 Mac 应用的语音组件是开启语音时才装的
+        from faster_whisper import decode_audio as decode
+    audio = decode(io.BytesIO(data), sampling_rate=16000)
     language = None
+    confidence = 0.0  # 读不到把握度时当作拿不准
     try:
         detected, _, probabilities = model.detect_language(audio)
         ranked = sorted(((p, code) for code, p in probabilities if code in LANGS), reverse=True)
         ranked = [(p, code) for p, code in ranked if p >= CAUTIOUS.get(code, 0)] or ranked
-        language = ranked[0][1] if ranked else detected
+        if ranked:
+            confidence, language = ranked[0]
+        else:
+            language = detected
     except (AttributeError, ValueError):
         pass
-    segments, info = model.transcribe(
-        audio, language=language, beam_size=5, vad_filter=True,
-        condition_on_previous_text=False,
-        hotwords=HOTWORDS if language == "en" and len(audio) >= 5 * 16000 else None,
-    )
-    text = " ".join(segment.text.strip() for segment in segments).strip()
-    return dict(lang=info.language, text=text, zh="", seconds=round(info.duration, 1))
+
+    def transcribe(code, hints):
+        segments, info = model.transcribe(
+            audio, language=code, beam_size=5, vad_filter=True,
+            condition_on_previous_text=False, hotwords=hints,
+        )
+        text = " ".join(segment.text.strip() for segment in segments).strip()
+        return dict(lang=info.language, text=text, zh="", seconds=round(info.duration, 1))
+
+    result = transcribe(language, HOTWORDS if language == "en" and len(audio) >= 5 * 16000 else None)
+    # 有把握的英语等照原样用；拿不准、而且第一遍里有斯语词时，才在本机按斯语再听一遍（不上传、不多花钱）
+    if ("sw" in LANGS and result["lang"] != "sw" and confidence < CAUTIOUS["sw"]
+            and SW_CLUE.search(result["text"])):
+        try:
+            retry = transcribe("sw", SW_HOTWORDS)
+        except Exception as exc:
+            log.info("斯语重听没完成 %s，保留第一遍结果", type(exc).__name__)
+            return result
+        # 重听的结果里也有斯语词才采用，否则保留第一遍
+        if SW_CLUE.search(retry["text"]):
+            return retry
+    return result
 
 
 def translate(text, lang):
     """保持原有的常规翻译服务。失败时留住原文，可单独重试。"""
-    params = dict(client="gtx", sl="auto", tl="zh-CN", dt="t", q=text)
+    # 斯语短句容易被 Google 自动检测成别的语言：识别结果是斯语时先说明原文是斯语；
+    # 没翻出中文（出错、原样返回）就退回自动检测再试一次
+    if lang == "sw":
+        try:
+            zh = _google(text, "sw")
+            if CJK.search(zh):
+                return zh
+        except Exception as exc:
+            log.info("按斯语翻译没完成 %s，改用自动检测", type(exc).__name__)
+    return _google(text, "auto")
+
+
+def _google(text, source):
+    params = dict(client="gtx", sl=source, tl="zh-CN", dt="t", q=text)
     url = "https://translate.googleapis.com/translate_a/single?" + urllib.parse.urlencode(params)
     request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(request, timeout=15) as response:
@@ -76,7 +148,8 @@ def translate(text, lang):
 class Jobs:
     """本地识别、手动翻译、来信翻译和初筛分别排队。"""
 
-    def __init__(self, model):
+    def __init__(self, model, translator=None):
+        # translator 只为兼容同事版 Mac 应用的旧调用；翻译时由请求传入
         self.model = model
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.gpt_pool = ThreadPoolExecutor(max_workers=1)
@@ -106,7 +179,9 @@ class Jobs:
             self._expire()
             previous = self.entries.get(self.by_hash.get(key))
             if previous and previous["status"] != "error":
-                if previous["status"] != "done" or previous["result"]["text"]:
+                done = previous.get("result") or {}
+                # 谷歌翻译没完成的（zhError）可以重试，只重做翻译
+                if previous["status"] != "done" or (done.get("text") and not done.get("zhError")):
                     return self._public(previous)
             if sum(e["status"] not in ("done", "error") and not isinstance(e["key"], tuple)
                    for e in self.entries.values()) >= 6:
@@ -123,12 +198,15 @@ class Jobs:
     def _text_pool(self, mode):
         return self.inbox_pool if mode == "incoming" else self.gpt_pool
 
-    def enhance(self, translator, pid, text, lang, mode=None):
-        key = ("chatgpt", pid, lang, mode, hashlib.sha256(text.encode()).digest())
+    def enhance(self, translator, pid, text, lang, mode=None, country="", context=(), voice=False, mine=False):
+        # 国家、上文不同，同一句话可能理解得不同，所以都算进去重的键
+        ctx = hashlib.sha256(json.dumps(context, ensure_ascii=False).encode()).digest() if context else b""
+        key = ("chatgpt", pid, lang, mode, hashlib.sha256(text.encode()).digest(), country, ctx, voice, mine)
         with self.lock:
             self._expire()
             old = self.entries.get(self.by_hash.get(key))
-            if old and old["status"] != "error":
+            # 上次是谷歌机器翻译（AI 没完成）的不复用，再请求就重新找 AI
+            if old and old["status"] != "error" and (old.get("result") or {}).get("ai") is not False:
                 return self._public(old)
             pool = self._text_pool(mode)
             if sum(e["status"] not in ("done", "error") and isinstance(e["key"], tuple)
@@ -139,29 +217,46 @@ class Jobs:
             entry = dict(id=jid, key=key, status="queued", updated=time.monotonic())
             self.entries[jid] = entry
             self.by_hash[key] = jid
-            pool.submit(self._enhance, jid, translator, pid, text, lang, mode)
+            pool.submit(self._enhance, jid, translator, pid, text, lang, mode, country, context, voice, mine)
             return self._public(entry)
 
-    def _enhance(self, jid, translator, pid, text, lang, mode):
+    def _incoming(self, jid, translator, pid, text, lang, country, context, voice, mine):
+        """AI 结合上文翻译；没登录或 AI 出错时退回谷歌机器翻译，结果里写明 ai=False 和原因。"""
+        reason = edition.NO_AI
+        if pid:
+            try:
+                zh, model = translator.incoming(text, pid, country, context, voice, mine)
+                return self._update(jid, "done", result=dict(zh=zh, provider=edition.AI, model=model, ai=True))
+            except Problem as exc:
+                reason = str(exc)
+            except Exception as exc:
+                log.error("来信 AI 翻译未完成 %s", type(exc).__name__)
+                reason = edition.AI + " 暂时不可用"
+        try:
+            zh = translate(text, lang if lang != "auto" else "auto")
+            self._update(jid, "done", result=dict(zh=zh, provider="Google", model="", ai=False, aiError=reason))
+        except Exception as exc:
+            log.error("来信谷歌翻译也没完成 %s", type(exc).__name__)
+            self._update(jid, "error", error=reason + "；谷歌机器翻译也没完成，请重试。")
+
+    def _enhance(self, jid, translator, pid, text, lang, mode, country="", context=(), voice=False, mine=False):
         self._update(jid, "working")
         try:
             if mode == "incoming":
-                zh, model = translator.incoming(text, pid)
-                self._update(jid, "done", result=dict(zh=zh, provider="ChatGPT", model=model))
-                return
+                return self._incoming(jid, translator, pid, text, lang, country, context, voice, mine)
             if mode:
                 output, model = translator.draft(text, pid, mode)
                 self._update(jid, "done", result=dict(output=output, mode=mode,
-                                                       provider="ChatGPT", model=model))
+                                                       provider=edition.AI, model=model))
                 return
             zh, model = translator.translate(text, pid)
             self._update(jid, "done", result=dict(text=text, lang=lang, zh=zh,
-                                                   provider="ChatGPT", model=model))
+                                                   provider=edition.AI, model=model))
         except Problem as exc:
             self._update(jid, "error", error=str(exc))
         except Exception as exc:
             log.error("增强翻译未完成 %s", type(exc).__name__)
-            self._update(jid, "error", error="ChatGPT 暂时不可用，请检查网络后重试。")
+            self._update(jid, "error", error=edition.AI + " 暂时不可用，请检查网络后重试。")
 
     def get(self, jid, wait=0):
         with self.finished:
@@ -183,12 +278,18 @@ class Jobs:
         self._update(jid, "working")
         try:
             result = previous if previous and previous.get("text") else recognize(self.model, data)
+            result = {k: v for k, v in result.items() if k != "zhError"}
             del data
             elapsed = time.monotonic() - start
             if result["text"] and result["lang"] != "zh":
                 stage = "翻译"
                 self._update(jid, "translating", result=result)
-                result = {**result, "zh": translate(result["text"], result["lang"])}
+                try:
+                    result = {**result, "zh": translate(result["text"], result["lang"])}
+                except Exception as exc:
+                    # 1.23.0：谷歌翻译连不上（例如没开 VPN）时照样交出转写，插件接着用 AI 结合上文翻译
+                    log.warning("语音的谷歌翻译没完成 %s，先交出原文", type(exc).__name__)
+                    result = {**result, "zh": "", "zhError": "谷歌翻译没完成"}
             self._update(jid, "done", result=result)
             log.info("已完成 %s / %.1fs，识别 %.1fs，翻译 %.1fs", result["lang"],
                      result["seconds"], elapsed, time.monotonic() - start - elapsed)
@@ -219,8 +320,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Host") != f"{HOST}:{PORT}":
             return self._json(403, {"error": "forbidden"})
         if self.path == "/health":
-            return self._json(200, {"ok": True, "model": ASR_NAME,
-                                    "translator": "Google", "optional": "ChatGPT", "version": "1.7.0"})
+            return self._json(200, {"ok": True, "model": ASR_NAME, "voice": self._voice(),
+                                    "translator": "Google", "optional": edition.AI, "version": "1.23.0",
+                                    "app": edition.NAME})
         gpt = self.server.chatgpt
         if self.path == "/settings":
             content = (APP / "settings.html").read_bytes()
@@ -248,9 +350,50 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("X-V2T") != "1":
             return self._json(403, {"error": "forbidden"})
         if self.path == "/account":
-            return self._json(200, gpt.public())
+            return self._json(200, dict(gpt.public(), voice=self._voice()))
         if self.path == "/albums" or self.path.startswith("/albums/image?"):
             return self._album_get()
+        if self.path == "/crm/data":
+            return self._json(200, self.server.book.view(self._can_score()))
+        if self.path == "/crm/ad-spend":
+            # 广告花费：只读本机 ad-spend.json
+            return self._json(200, self.server.book.ad_spend())
+        if self.path == "/crm/wb":
+            # 个人销售工作台：承诺、报价（对客字段）、意向、激活、今日复盘。只读本机，不调用 ChatGPT
+            return self._json(200, self.server.book.wb_data())
+        match = re.fullmatch(r"/crm/card\?chat=(\d{5,24})%40(c\.us|lid)&account=([a-f0-9]{16})", self.path)
+        if match:
+            # 聊天侧栏：只给当前这一位客户的对客资料
+            try:
+                return self._json(200, self.server.book.card(match.group(1) + "@" + match.group(2), match.group(3)))
+            except Problem as exc:
+                return self._json(400, {"error": str(exc)})
+        match = re.fullmatch(r"/crm/inquiries\?from=(\d{4}-\d{2}-\d{2})&to=(\d{4}-\d{2}-\d{2})", self.path)
+        if match:
+            # 询盘分析：只读本机记录，不调用 ChatGPT
+            try:
+                return self._json(200, self.server.book.inquiries(match.group(1), match.group(2)))
+            except Problem as exc:
+                return self._json(400, {"error": str(exc)})
+        match = re.fullmatch(r"/crm/avatar\?chat=(\d{5,24})%40(c\.us|lid)&size=([sl])(?:&v=\d{1,15})?", self.path)
+        if match:
+            body = self.server.book.avatar_get(match.group(1) + "@" + match.group(2), match.group(3))
+            if not body:
+                return self._json(404, {"error": "没有头像"})
+            self.send_response(200)
+            self.send_header("Content-Type", crm.inquiry.mime_of(body))
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        match = re.fullmatch(r"/crm/memory\?chat=(\d{5,24})%40(c\.us|lid)", self.path)
+        if match:
+            try:
+                return self._json(200, self.server.book.memory_get(match.group(1) + "@" + match.group(2)))
+            except Problem as exc:
+                return self._json(400, {"error": str(exc)})
         match = re.fullmatch("/jobs/([a-f0-9]{32})", self.path)
         job = self.server.jobs.get(match.group(1)) if match else None
         if not job:
@@ -260,7 +403,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.headers.get("Host") != f"{HOST}:{PORT}":
             return self._json(403, {"error": "forbidden"})
-        if self.path in ("/connect", "/select", "/disconnect", "/welcome"):
+        if self.path in ("/connect", "/select", "/disconnect", "/welcome", "/api-save", "/api-remove"):
             if self.headers.get("Origin") != BASE:
                 return self._json(403, {"error": "forbidden"})
         if self.path != "/connect" and self.headers.get("X-V2T") != "1":
@@ -274,7 +417,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/albums/op" or upload:
             if not re.fullmatch(r"chrome-extension://[a-p]{32}", self.headers.get("Origin", "")):
                 return self._json(403, {"error": "请在 WhatsApp 插件中管理图库。"})
-        limit = MAX_BYTES if audio else albums.MAX_IMAGE if upload else 128000
+        board = self.path.startswith("/crm/")
+        if board and not EXTENSION.fullmatch(self.headers.get("Origin", "")):
+            return self._json(403, {"error": "请从 WhatsApp 插件打开客户看板。"})
+        limit = (MAX_BYTES if audio else albums.MAX_IMAGE if upload else
+                 MAX_SYNC if self.path in ("/crm/sync", "/crm/memory/feed", "/crm/inquiry/feed", "/crm/avatars", "/crm/ad-spend")
+                 else 128000)
         if not 0 <= size <= limit or ((audio or upload) and not size):
             return self._json(400, {"error": "数据大小无效"})
         data = self.rfile.read(size)
@@ -282,15 +430,28 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "数据不完整"})
         if self.path == "/albums/op" or upload:
             return self._album_post(data, upload)
+        if board:
+            return self._crm_post(data)
         gpt = self.server.chatgpt
         try:
+            if audio and not self._voice():
+                return self._json(503, {"error": "现在是文字版，没有语音识别。要转写语音，请关掉启动窗口，重新启动时选 2。"})
             if audio:
                 job = self.server.jobs.submit(data)
+            elif self.path in ("/api-save", "/api-remove") and edition.TEAM:
+                # 同事版：用自己的接口（密钥只在这次运行的内存里）
+                if self.path == "/api-save":
+                    gpt.use_api(json.loads(data))
+                else:
+                    gpt.clear_api()
+                return self._json(200, {"ok": True})
             elif self.path == "/connect":
                 pid = urllib.parse.parse_qs(data.decode()).get("profile", [""])[0]
                 return self._redirect(gpt.begin(pid))
             elif self.path in ("/select", "/disconnect", "/welcome"):
                 gpt.manage(self.path, json.loads(data)["profile"])
+                if self.path == "/select" and edition.TEAM:
+                    gpt.clear_api()
                 return self._json(200, {"ok": True})
             elif self.path in ("/enhance", "/draft", "/incoming"):
                 if not re.fullmatch(r"chrome-extension://[a-p]{32}", self.headers.get("Origin", "")):
@@ -298,10 +459,19 @@ class Handler(BaseHTTPRequestHandler):
                 req = json.loads(data)
                 text = req["text"]
                 mode = None
+                country = ""
+                context, voice, mine = (), False, False
                 if self.path == "/incoming":
-                    if set(req) != {"text"}:
+                    # 可附带对方号码所属国家名（只有国名，例如「坦桑尼亚」），帮 ChatGPT 判断语言；
+                    # 1.23.0 起还可带上文（同一单聊前几条正文）、是不是语音转写、是不是我方发出的
+                    country = req.get("country", "")
+                    voice, mine = req.get("voice", False), req.get("mine", False)
+                    if "text" not in req or set(req) - {"text", "country", "context", "voice", "mine", "lang"} \
+                            or not isinstance(country, str) or not COUNTRY.fullmatch(country or "无") \
+                            or not isinstance(voice, bool) or not isinstance(mine, bool):
                         return self._json(400, {"error": "无效的来信请求。"})
-                    mode, lang = "incoming", "auto"
+                    context = check_context(req.get("context", []))
+                    mode, lang = "incoming", req.get("lang", "auto")
                 elif self.path == "/draft":
                     mode = req["mode"]
                     if mode not in ("en", "fr", "sw", "polish") or set(req) != {"mode", "text"}:
@@ -312,11 +482,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not (isinstance(text, str) and text.strip() and len(text) <= 25000
                         and isinstance(lang, str) and re.fullmatch("[a-z-]{2,10}", lang)):
                     return self._json(400, {"error": "请检查原文长度和语言。"})
-                account = gpt.public()
-                pid = account["active"]
-                if not any(p["id"] == pid and p["sharing"] for p in account["profiles"]):
-                    return self._json(401, {"error": "请先在插件设置中登录并授权使用 ChatGPT。"})
-                job = self.server.jobs.enhance(gpt, pid, text, lang, mode)
+                pid = self._active_profile()
+                if not pid:
+                    # 来信译中没登录时先用谷歌机器翻译，插件里标明（1.23.0）
+                    if self.path != "/incoming":
+                        return self._json(401, {"error": edition.LOGIN})
+                    pid = None
+                job = self.server.jobs.enhance(gpt, pid, text, lang, mode, country, context, voice, mine)
                 # 短译文完成即返回。长任务仍用原来的轮询，低于扩展的 20 秒超时。
                 if job and job["status"] not in ("done", "error"):
                     job = self.server.jobs.get(job["id"], wait=12) or job
@@ -337,6 +509,107 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, job["result"])
             return self._json(500, {"error": job["error"]})
         self._json(202, job)
+
+    def _voice(self):
+        return getattr(getattr(self.server, "jobs", None), "model", None) is not None
+
+    def _active_profile(self):
+        if edition.TEAM:
+            # 同事版：自己登录的 ChatGPT，或者自己测试过的接口（DeepSeek、通义千问、Ollama 等）
+            try:
+                return self.server.chatgpt.active()
+            except Problem:
+                return None
+        account = self.server.chatgpt.public()
+        pid = account["active"]
+        return pid if any(p["id"] == pid and p["sharing"] for p in account["profiles"]) else None
+
+    def _can_score(self):
+        try:
+            return self._active_profile() is not None
+        except Exception:
+            return False
+
+    def _crm_post(self, data):
+        book = self.server.book
+        try:
+            req = json.loads(data)
+            if self.path == "/crm/sync":
+                result = book.sync(req, self.headers.get("Origin"), self._can_score())
+                log.info("客户看板同步 %d 个聊天，跳过 %d 个，待更新记忆 %d 个",
+                         result["count"], result["skipped"], len(result["analyze"]))
+                return self._json(200, result)
+            if self.path == "/crm/status":
+                # 插件同步没完成时报的原因，只记日志（不含客户资料）
+                detail = req.get("error") if isinstance(req, dict) else ""
+                detail = crm._clean(detail, 200).replace("\n", " ").replace("\r", " ")
+                log.warning("客户看板同步没完成：%s", detail or "未知原因")
+                return self._json(200, {"ok": True})
+            if self.path == "/crm/update":
+                return self._json(200, book.update(req))
+            if self.path == "/crm/memory/job":
+                return self._json(200, book.job(req, self._can_score()))
+            if self.path == "/crm/memory/edit":
+                return self._json(200, book.memory_edit(req))
+            if self.path == "/crm/inquiry/job":
+                return self._json(200, book.inquiry_job(req, self._can_score()))
+            if self.path == "/crm/inquiry/edit":
+                return self._json(200, book.inquiry_edit(req))
+            if self.path == "/crm/avatars":
+                return self._json(200, book.avatars_put(req))
+            if self.path == "/crm/avatars/clear":
+                result = book.avatars_clear(req)
+                log.info("清除客户头像缓存 %d 张", result["removed"])
+                return self._json(200, result)
+            if self.path == "/crm/inquiry/feed":
+                if isinstance(req, dict) and req.get("purpose") == "ai":
+                    pid = self._active_profile()
+                    if not pid:
+                        return self._json(401, {"error": edition.LOGIN})
+                    gpt = self.server.chatgpt
+                    book.inquiry_feed(req, lambda t, ins: gpt._complete(t, pid, ins)[0])
+                    return self._json(202, {"ok": True})
+                return self._json(200, book.inquiry_feed(req))
+            if self.path == "/crm/ad-spend":
+                result = book.ad_spend(req)
+                log.info("广告花费：%s，现在共 %d 行", req.get("op"), len(result["entries"]))
+                return self._json(200, result)
+            if self.path == "/crm/inquiry/brief":
+                # AI 深度分析：只有 start 调用 ChatGPT（一次），status 只读结果
+                if isinstance(req, dict) and req.get("action") == "start":
+                    pid = self._active_profile()
+                    if not pid:
+                        return self._json(401, {"error": edition.LOGIN})
+                    gpt = self.server.chatgpt
+                    result = book.inquiry_brief(req, lambda t, ins: gpt._complete(t, pid, ins)[0])
+                    log.info("询盘分析：开始生成 AI 深度分析（%s，只发汇总数字，调用 1 次）", req.get("kind"))
+                    return self._json(200, result)
+                return self._json(200, book.inquiry_brief(req))
+            if self.path == "/crm/wb":
+                result = book.wb_post(req)
+                log.info("工作台：%s %s", req.get("kind"), req.get("op"))
+                return self._json(200, result)
+            if self.path == "/crm/score":
+                return self._json(410, {"error": "插件版本旧了，请在 Chrome 扩展程序页面重新加载 WhatsApp 插件。"})
+            if self.path != "/crm/memory/feed":
+                return self._json(404, {"error": "not found"})
+            pid = self._active_profile()
+            if not pid:
+                return self._json(401, {"error": edition.LOGIN})
+            gpt = self.server.chatgpt
+            book.feed(req, lambda t, ins: gpt._complete(t, pid, ins)[0])
+            mode = req.get("mode") if isinstance(req, dict) else ""
+            log.info("客户记忆：收到 %d 条消息（%s），排队分析", len(req.get("lines") or []), mode)
+            return self._json(202, {"ok": True})
+        except Problem as exc:
+            log.warning("客户看板请求被拒 %s：%s", self.path, exc)
+            return self._json(400, {"error": str(exc)})
+        except (ValueError, TypeError, KeyError, RecursionError) as exc:
+            log.warning("客户看板请求格式错误 %s：%s", self.path, type(exc).__name__)
+            return self._json(400, {"error": "请求格式错误。"})
+        except OSError as exc:
+            log.error("客户看板保存失败 %s", type(exc).__name__)
+            return self._json(500, {"error": "客户资料保存失败，请重试。"})
 
     def _album_get(self):
         try:
@@ -376,12 +649,39 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-if __name__ == "__main__":
-    log.info("加载本地识别模型 %s", ASR_NAME)
-    asr = WhisperModel(ASR_NAME, device="cpu", compute_type="int8", cpu_threads=4, num_workers=1,
-                       local_files_only=True)
+def main(argv):
+    """个人版：launchd 常驻，一直带语音识别。同事版：启动窗口里选文字版 / 语音版（--voice），启动后打开设置页。"""
+    import webbrowser
+    asr = None
+    if not edition.TEAM or "--voice" in argv:
+        try:
+            log.info("加载本地识别模型 %s", ASR_NAME)
+            if edition.TEAM:
+                print("正在加载本地语音模型，首次使用需要联网下载。", flush=True)
+            asr = WhisperModel(ASR_NAME, device="cpu", compute_type="int8", cpu_threads=4, num_workers=1,
+                               local_files_only=not edition.TEAM)
+        except Exception as exc:
+            if not edition.TEAM:
+                raise
+            print("语音模型未就绪，先用文字版。请检查网络和依赖后再启动语音版。", type(exc).__name__)
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.jobs = Jobs(asr)
-    server.chatgpt = ChatGPT()
+    server.chatgpt = Translator() if edition.TEAM else ChatGPT()
+    server.book = crm.Book()
     log.info("本机语音服务已就绪")
-    server.serve_forever()
+    if edition.TEAM:
+        print("助手已启动，请保持本窗口打开。停止服务请按 Ctrl+C。", flush=True)
+        print(BASE + "/settings", flush=True)
+        if "--no-browser" not in argv:
+            threading.Timer(0.5, webbrowser.open, args=(BASE + "/settings",)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    import sys
+    main(sys.argv)

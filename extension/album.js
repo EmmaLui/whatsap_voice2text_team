@@ -57,7 +57,7 @@
   head.append(title, make('span', 'v2ta-space'));
   const create = button(head, '＋ 新建图库', newAlbum, 'v2ta-link');
   const finder = button(head, '打开文件夹', () => bg({ type: 'albumOp', op: 'open', album: view || '' }), 'v2ta-link',
-    '在电脑上打开图库文件夹，也可以直接往里面放图片');
+    '打开图库文件夹，也可以直接往里面放图片');
   button(head, '✕', close, 'v2ta-close', '关闭');
   const body = make('div', 'v2ta-body');
   const foot = make('div', 'v2ta-foot');
@@ -116,7 +116,7 @@
     if (text && kind === 'ok') sayTimer = setTimeout(() => { status.textContent = ''; }, 6000);
   }
 
-  // —— 缩略图（本机服务生成，最多同时取 4 张）——
+  // —— 缩略图（本机服务用 sips 生成，最多同时取 4 张）——
   const thumbs = new Map();
   let running = 0;
   const waiting = [];
@@ -158,7 +158,7 @@
     back.hidden = !view;
     create.hidden = Boolean(view);
     title.textContent = view || '图库';
-    finder.title = view ? '在电脑上打开这个图库的文件夹' : '在电脑上打开图库文件夹，也可以直接往里面放图片';
+    finder.title = view ? '打开这个图库的文件夹' : '打开图库文件夹，也可以直接往里面放图片';
     body.replaceChildren();
     actions.replaceChildren();
     if (asking) body.append(asking);
@@ -171,7 +171,7 @@
       const tip = make('div', 'v2ta-empty');
       tip.append(make('p', '', '还没有图库。'),
         make('p', '', '点右上角「＋ 新建图库」，起个名字（比如：翻新标准），再添加图片。'),
-        make('p', '', '也可以点「打开文件夹」，直接把图片放进去：每个子文件夹就是一个图库。'));
+        make('p', '', '也可以点「打开文件夹」，直接把图片放进文件夹：每个子文件夹就是一个图库。'));
       body.append(tip);
       return;
     }
@@ -202,7 +202,7 @@
     const tools = make('div', 'v2ta-tools');
     button(tools, '＋ 添加图片', () => input.click(), 'v2ta-chip', '可以一次选多张，也可以直接把图片拖进来');
     button(tools, '改名', () => renameAlbum(album), 'v2ta-chip');
-    const drop = button(tools, '删除图库', () => run(), 'v2ta-chip v2ta-danger', '删除后移到「图库回收站」文件夹，可以找回');
+    const drop = button(tools, '删除图库', () => run(), 'v2ta-chip v2ta-danger', '删除后移到「文稿/WhatsApp 图库回收站」文件夹，可以找回');
     const run = twice(drop, () => deleteAlbum(album));
     body.append(tools);
     if (!album.images.length) {
@@ -293,7 +293,7 @@
     picks.delete(album.name);
     view = null;
     await refresh();
-    say('已删除「' + album.name + '」，可在「图库回收站」文件夹找回', 'ok');
+    say('已删除「' + album.name + '」，可在「文稿/WhatsApp 图库回收站」文件夹找回', 'ok');
   }
   async function removeImage(album, image) {
     const reply = await bg({ type: 'albumOp', op: 'remove', album: album.name, file: image.file });
@@ -480,7 +480,7 @@
     scheduled = false;
     const bar = document.querySelector('#main .v2td-bar');
     if (!bar) return;
-    const first = bar.querySelector(':scope > .v2ti-toggle');
+    const first = bar.querySelector(':scope > .v2ti-toggle, :scope > .v2tg-toggle');
     if (barButton.parentNode === bar && (!first || barButton.nextElementSibling === first ||
         barButton.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
     first ? bar.insertBefore(barButton, first) : bar.append(barButton);
