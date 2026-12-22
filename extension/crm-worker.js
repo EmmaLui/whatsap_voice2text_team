@@ -42,11 +42,33 @@
       if (hit) line.text = '[语音] ' + hit.text.trim();
     }
   }
+  function judge(tail) {
+    if (!tail) return null;
+    if (tail.no) return false;
+    const texts = tail.texts.map(x => x.text.trim());
+    if (texts.some(x => !x)) return null;
+    if (v2tCourtesy.only(texts, tail.ours)) return true;
+    // 客户在提问，或者话很长：肯定要你看，不用问 AI
+    return texts.some(x => /[?？؟]/.test(x) || x.length > 300) ? false : 'ask';
+  }
+  // 几位合在一起问一次 AI：客户最后说的几句 + 你前面说的几句，不带名字和号码
+  async function askCourtesy(rows, picks, account) {
+    const byId = new Map(rows.map(r => [r.id, r]));
+    const items = picks.map(p => ({p, tail:byId.get(p?.chat)?.tail})).filter(x => x.tail?.texts)
+      .slice(0, 15).map(({p, tail}) => ({chat:p.chat, at:p.at, texts:tail.texts.map(x => clip(x.text)),
+        ours:tail.ours.map(x => clip(x).slice(-300)).filter(Boolean)}));
+    if (items.length) await post('/crm/courtesy', {account:account.id, items});
+  }
   function describe(row) {
     const country = row.phone ? v2tCountryOf(row.phone) : '';
     const zones = row.phone ? (v2tRegionOf(row.phone) || []) : [];
     const iso = row.phone && typeof v2tIsoOf === 'function' ? v2tIsoOf(row.phone) : '';
-    return {...row, country, iso, zones:zones.slice(0, 2).map(([name, zone]) => [zones.length > 1 ? name : '', zone])};
+    // 最后是不是只回了客套话：词表认得的写 true（先移出，本机服务再请 AI 结合上文复核），明显不是的写 false，其余写 'ask'（先留着，等 AI 判断）。
+    // 没看全、语音还没转写的不交，本机服务沿用原来的判断。这里只交结论，不交文字
+    const {tail, ...rest} = row;
+    const verdict = judge(tail);
+    const courtesy = verdict === null ? {} : {courtesy:verdict};
+    return {...rest, ...courtesy, country, iso, zones:zones.slice(0, 2).map(([name, zone]) => [zones.length > 1 ? name : '', zone])};
   }
   // 当前 WhatsApp 账号：只用自己号码的摘要区分账号，不把号码本身交出去；label 是最后 4 位，方便你认
   async function accountOf(me) {
@@ -206,12 +228,19 @@
         return {ok:false, error:list.detail || '请等待 WhatsApp 加载完成。'};
       }
       const account = await accountOf(list.me);
+      // 客户最后发的是语音：用已经转好的文字判断
+      const voices = list.rows.flatMap(r => r.tail?.texts || []).filter(x => x.voice);
+      await withTranscripts(voices);
+      for (const x of voices) x.text = x.text.replace(/^\[语音\] /, '');
       const older = Array.isArray(list.older) ? list.older.filter(p => Array.isArray(p) && CHAT.test(p[0])).slice(0, 3000) : [];
       const reply = await post('/crm/sync', {chats:list.rows.map(describe), days:90, older, ...(account ? {account} : {})}).catch(err => {
         if (err.status !== 403) report('上传到本机服务', err.message);
         throw err;
       });
       await chrome.storage.local.set({crmSynced:Date.now()});
+      if (account && Array.isArray(reply.courtesy)) {
+        try { await askCourtesy(list.rows, reply.courtesy, account); } catch {}
+      }
       const picks = account ? (reply.analyze || []).filter(x => CHAT.test(x?.chat) && Number.isFinite(x.since)) : [];
       for (const item of picks.slice(0, 2)) {
         try { await analyzeOne(target, item, account); } catch (err) { if (err.status === 401) break; }

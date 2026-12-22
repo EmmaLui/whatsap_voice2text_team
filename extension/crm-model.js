@@ -177,7 +177,7 @@
     const why = row.reason === 'date' ? '你预约的 ' + dayLabel(row.due, now) : ruleText(row, intervals);
     if (diff < 0) return {kind:'overdue', label:'已逾期 ' + (-diff) + ' 天', sub:why, wait:now - row.due};
     if (diff === 0) return {kind:'today', label:'今天跟进', sub:why, wait:0};
-    if (row.handled) return {kind:'handled', label:'本轮已处理', sub:dayLabel(row.due, now) + '跟进', wait:0};
+    if (row.handled) return {kind:'handled', label:row.courtesy ? '客套回复，不用回' : '本轮已处理', sub:dayLabel(row.due, now) + '跟进', wait:0};
     if (row.reason === 'date') return {kind:'scheduled', label:dayLabel(row.due, now) + '跟进', sub:'你预约的日期', wait:0};
     if (row.lastOut && row.lastOut >= row.lastIn) {
       return {kind:'waiting', label:'等待客户回复 ' + duration(now - row.lastOut), sub:dayLabel(row.due, now) + '跟进', wait:0};
@@ -202,7 +202,7 @@
       case 'reply': return {kind:s.kind, who:'客户在等你回复', detail:'已等 ' + duration(now - row.since) + '，最后来信 ' + stamp(row.since, now)};
       case 'overdue': return {kind:s.kind, who:'该你主动跟进了', detail:'已逾期 ' + s.label.replace(/\D/g, '') + ' 天（' + s.sub + '）'};
       case 'today': return {kind:s.kind, who:'今天该跟进', detail:s.sub};
-      case 'handled': return {kind:s.kind, who:'本轮已处理', detail:'客户最后来信 ' + stamp(row.lastIn, now) + '，下次 ' + due + '跟进'};
+      case 'handled': return {kind:s.kind, who:row.courtesy ? '客户只回了客套话，不用再回' : '本轮已处理', detail:'客户最后来信 ' + stamp(row.lastIn, now) + '，下次 ' + due + '跟进'};
       case 'scheduled': return {kind:s.kind, who:'已预约跟进', detail:due + '（' + isoDay(row.due) + '）'};
       case 'waiting': return {kind:s.kind, who:'你在等客户回复', detail:'已 ' + duration(now - row.lastOut) + '，按 ' + ruleText(row, intervals) + '，' + due + '跟进'};
       default: return {kind:s.kind, who:'暂时不用联系', detail:'上次联系 ' + duration(now - row.last) + '前，' + due + '跟进'};

@@ -321,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "forbidden"})
         if self.path == "/health":
             return self._json(200, {"ok": True, "model": ASR_NAME, "voice": self._voice(),
-                                    "translator": "Google", "optional": edition.AI, "version": "1.23.0",
+                                    "translator": "Google", "optional": edition.AI, "version": "1.23.1",
                                     "app": edition.NAME})
         gpt = self.server.chatgpt
         if self.path == "/settings":
@@ -421,7 +421,7 @@ class Handler(BaseHTTPRequestHandler):
         if board and not EXTENSION.fullmatch(self.headers.get("Origin", "")):
             return self._json(403, {"error": "请从 WhatsApp 插件打开客户看板。"})
         limit = (MAX_BYTES if audio else albums.MAX_IMAGE if upload else
-                 MAX_SYNC if self.path in ("/crm/sync", "/crm/memory/feed", "/crm/inquiry/feed", "/crm/avatars", "/crm/ad-spend")
+                 MAX_SYNC if self.path in ("/crm/sync", "/crm/memory/feed", "/crm/inquiry/feed", "/crm/avatars", "/crm/ad-spend", "/crm/courtesy")
                  else 128000)
         if not 0 <= size <= limit or ((audio or upload) and not size):
             return self._json(400, {"error": "数据大小无效"})
@@ -591,6 +591,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, result)
             if self.path == "/crm/score":
                 return self._json(410, {"error": "插件版本旧了，请在 Chrome 扩展程序页面重新加载 WhatsApp 插件。"})
+            if self.path == "/crm/courtesy":
+                pid = self._active_profile()
+                if not pid:
+                    return self._json(401, {"error": edition.LOGIN})
+                gpt = self.server.chatgpt
+                book.courtesy(req, lambda t, ins: gpt._complete(t, pid, ins)[0])
+                return self._json(202, {"ok": True})
             if self.path != "/crm/memory/feed":
                 return self._json(404, {"error": "not found"})
             pid = self._active_profile()

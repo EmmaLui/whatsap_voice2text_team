@@ -1836,7 +1836,7 @@ class Bench:
             "oldQuotes": [{"item": x.get("item", ""), "price": x.get("price", ""), "terms": x.get("terms", ""),
                            "date": x.get("date", "")} for x in ((mem or {}).get("quotes") or [])[-3:]],
             "tasks": tasks, "quotes": quotes, "talks": talks,
-            "follow": {k: (follow_row or {}).get(k) for k in ("bucket", "due", "since", "reason", "next", "handled")},
+            "follow": {k: (follow_row or {}).get(k) for k in ("bucket", "due", "since", "reason", "next", "handled", "courtesy")},
             "coverage": {"to": cov.get("to", 0), "at": (mem or {}).get("updated", 0)},
             "analysis": {"busy": bool(rec.get("busy")), "queued": rec.get("want") is True, "error": rec.get("error", ""),
                          "noai": rec.get("noai") is True},

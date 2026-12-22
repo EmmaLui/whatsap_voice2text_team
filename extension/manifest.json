@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WhatsApp 翻译助手 · 同事版",
-  "version": "1.23.0",
+  "version": "1.23.1",
   "description": "翻译 WhatsApp 单聊（来信和自己发出的都由 AI 结合上文译成中文）、转写语音、润色草稿。图库可一键发图；客户看板提醒谁在等你回、谁该跟进。",
   "action": {
     "default_title": "WhatsApp 翻译助手 · 同事版 · 连接模型与设置"

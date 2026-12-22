@@ -1,5 +1,5 @@
 importScripts('zones.js', 'greeting-text.js', 'album-worker.js',
-  'crm-page.js', 'crm-worker.js');
+  'crm-page.js', 'crm-courtesy.js', 'crm-worker.js');
 // 客户初筛已移除：清掉以前保存的初筛设置和记录
 chrome.storage.local.remove(['screenInboxConfig', 'screenInboxStatus', 'screenNewLeadsSince', 'leadReceipts', 'screenConfig', 'screenEnabled']).catch(() => {});
 // 只做短请求。语音上传一次，后续由聊天页面按任务编号查询。

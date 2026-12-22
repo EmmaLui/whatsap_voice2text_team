@@ -153,6 +153,52 @@ async function crmPage(req) {
             outManual:row.outManual, replyAt:row.replyAt});
         }
       }
+      // 最后是客户说话的：带回你最后一次发言之后客户说的每一句，由插件后台判断是不是只有客套话（词表先看，拿不准的再问 AI）。
+      // 看不全（找不到你上一条、还没解密）就不带，照旧算等你回复。
+      const words = m => typeof (m.type === 'chat' ? m.body : m.caption) === 'string' ? (m.type === 'chat' ? m.body : m.caption) : '';
+      function tailOf(chat, row) {
+        const all = (chat.msgs?.getModelsArray?.() || [])
+          .filter(m => activity(m) || (m?.type === 'call_log' && mine(m) === false)).sort((a, b) => stamp(a) - stamp(b));
+        const texts = [];
+        let i = all.length - 1;
+        for (; i >= 0; i--) {
+          const m = all[i];
+          if (mine(m) === true) { if (sentOk(m)) break; continue; }
+          if (m.type === 'ciphertext') return null;
+          // 图片、来电都要你看；语音带编号，后台换成已转写的文字
+          const voice = ['ptt', 'audio'].includes(m.type);
+          if ((m.type !== 'chat' && !voice) || texts.length >= 6 || words(m).length > 300) return {no:true};
+          if (!texts.length && Math.abs(stamp(m) - row.lastIn) > 2000) return null;
+          texts.unshift(voice ? {text:'', voice:[msgId(m), m.id?._serialized].filter(Boolean)} : {text:words(m)});
+        }
+        if (!texts.length) return null;
+        if (i < 0) return {more:true, last:texts.at(-1).text};
+        const ours = [];
+        for (; i >= 0 && ours.length < 4 && mine(all[i]) === true; i--) ours.unshift(words(all[i]).slice(-600));
+        return {texts, ours};
+      }
+      const tried = window[Symbol.for('yuanqi.crm.tail.1')] ||= new Map();
+      const loadEarlier = mod('WAWebChatLoadMessages')?.loadEarlierMsgs;
+      let budget = 12;
+      for (const row of rows.filter(r => r.lastIn > r.lastOut).sort((a, b) => b.lastIn - a.lastIn)) {
+        try {
+          const chat = find(row.id);
+          if (!chat) continue;
+          let tail = tailOf(chat, row);
+          // 你上一条不在内存里：从本机记录往前载一两批。每位客户每条新消息只试一次，每次同步最多 12 位
+          const short = !tail || (tail.more && !/[?？؟\d]/.test(tail.last));
+          if (short && loadEarlier && budget > 0 && tried.get(row.id) !== row.lastIn && Date.now() < deadline) {
+            budget--;
+            tried.set(row.id, row.lastIn);
+            for (let n = 0; n < 2 && (!tail || tail.more) && !chat.msgs?.msgLoadState?.noEarlierMsgs &&
+              !chat.msgs?.msgLoadState?.isLoadingEarlierMsgs; n++) {
+              await limit(loadEarlier({chat}), 4000);
+              tail = tailOf(chat, row);
+            }
+          }
+          if (tail && !tail.more) row.tail = tail;
+        } catch {}
+      }
       return {state:'ok', rows, older, partial:next < slow.length, me};
     }
 

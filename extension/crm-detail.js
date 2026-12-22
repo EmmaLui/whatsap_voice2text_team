@@ -107,7 +107,7 @@
       actions.append(button('本轮已处理', () => ctx.markHandled(row), 'btn', {icon:'checkCircle',
         title:'客户只回了 OK / Thanks 这类话，不需要再回。只改看板：不发消息、不改已读；客户再来新消息会自动回到「等我回复」'}));
     } else if (row.handled) {
-      actions.append(button('撤销本轮已处理', () => ctx.change(row, {handled:null}, '已撤销，客户回到「等我回复」'), 'btn btn-ghost', {icon:'undo'}));
+      actions.append(button(row.courtesy ? '还是要回' : '撤销本轮已处理', () => ctx.change(row, {handled:null}, '已撤销，客户回到「等我回复」'), 'btn btn-ghost', {icon:'undo'}));
     }
     box.append(actions);
     return box;
