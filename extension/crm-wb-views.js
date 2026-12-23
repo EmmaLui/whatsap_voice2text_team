@@ -223,6 +223,9 @@
     }
     left.append(taskBox);
 
+    // 近期日历（crm-calendar-views.js）
+    if (CRM.calViews) right.append(CRM.calViews.homePanel(ctx));
+
     // 值得留意
     const notes = W.notices(wb, rows, now);
     const noteBox = section('值得留意', null, 'wb-notes');

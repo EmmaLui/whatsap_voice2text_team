@@ -1537,7 +1537,7 @@ class Book:
         if not account:
             return {"ok": True, "now": now, "account": None, "tasks": [], "quotes": [], "talks": [], "intents": {},
                     "revive": {"candidates": [], "excluded": [], "state": {}, "review": None},
-                    "review": None, "dismissed": {}, "config": workbench.CONFIG}
+                    "review": None, "dismissed": {}, "calendar": {}, "config": workbench.CONFIG}
         follows = self._follows(chats, account["id"], now)
         out = self.bench.board(account["id"], chats, synced, now, follows, self.memory.lights(account["id"]))
         # 激活列表里有超过 90 天的老客户：带上基本资料，看板上能显示名字
@@ -1577,6 +1577,8 @@ class Book:
             aid = account["id"]
             if kind == "dismiss":
                 return self.bench.dismiss(aid, req.get("key"), now)
+            if kind == "calendar":
+                return self.bench.cal_op(aid, req, now)
             if kind == "costs" and req.get("op") == "all":
                 return {"ok": True, "costs": self.bench.costs_all(aid)}
             chat = req.get("chat")

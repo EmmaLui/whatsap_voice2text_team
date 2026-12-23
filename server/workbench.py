@@ -77,6 +77,22 @@ def _key(*parts):
     return hashlib.sha1("\u0001".join(str(p) for p in parts).encode()).hexdigest()[:16]
 
 
+# 营销日历里一个日子的编号：事项@年份（同一年两次的第二次带 b），某国单独确认的再加 .国家代码；或自己加的 c_…
+CAL_KEY = re.compile(r"[a-z][a-z0-9-]{1,40}@20\d\d[b-d]?(?:\.[A-Z]{2})?|c_[0-9a-f]{16}")
+CAL_ID = re.compile(r"[a-z][a-z0-9-]{1,40}|c_[0-9a-f]{16}")
+CAL_TYPES = ("mine", "factory", "cutoff")     # 自己加的、工厂停工、货代截单
+
+
+def _real_day(text):
+    if not isinstance(text, str) or not re.fullmatch(r"20\d\d-\d\d-\d\d", text):
+        return False
+    try:
+        datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return True
+
+
 def _norm(text):
     return re.sub(r"[\W_]+", "", str(text or "").casefold())
 
@@ -1727,6 +1743,7 @@ class Bench:
                            "review": self.revive_review(account, self.today(now - 29 * DAY), today, now)},
                 "review": self.review(account, today, now),
                 "dismissed": st.meta(account, "dismissed", {}),
+                "calendar": self.calendar(account),
                 "labels": {"task": TASK_STATE_LABELS, "quote": QUOTE_STATE_LABELS, "signal": SIGNAL_LABELS,
                            "talk": TALK_LABELS, "revive": REVIVE_KINDS}}
 
@@ -1737,6 +1754,75 @@ class Bench:
         d[key] = now
         self.store.set_meta(account, "dismissed", d)
         return {"ok": True}
+
+    # —— 营销日历：事项和日期都在插件里，这里只存你的设置和自己加的日子。不读客户资料、不调用 AI、不发消息 ——
+    def calendar(self, account):
+        doc = self.store.meta(account, "calendar", {}) or {}
+        return {k: doc.get(k) or ([] if k == "custom" else {}) for k in ("marks", "dates", "bells", "custom")}
+
+    def cal_op(self, account, req, now):
+        """mark：这次知道了；date：修正 / 确认 / 定日期（空 = 恢复原来的）；bell：以后要不要提醒；add / remove：自己加的日子。"""
+        op = req.get("op")
+
+        def days(blank):
+            start, end = req.get("from") or "", req.get("to") or ""
+            if blank and not start and not end:
+                return "", ""
+            end = end or start
+            if not _real_day(start) or not _real_day(end) or end < start:
+                raise Problem("请选正确的日期，结束日期不能早于开始日期。")
+            return start, end
+
+        with self.store.lock:
+            doc = self.calendar(account)
+            if op in ("mark", "date"):
+                key = req.get("key")
+                if not isinstance(key, str) or not CAL_KEY.fullmatch(key):
+                    raise Problem("请求格式错误。")
+                if op == "mark":
+                    if not isinstance(req.get("on"), bool):
+                        raise Problem("请求格式错误。")
+                    doc["marks"] = {k: v for k, v in doc["marks"].items() if now - v < 500 * DAY and k != key}
+                    if req["on"]:
+                        doc["marks"][key] = now
+                else:
+                    start, end = days(True)
+                    doc["dates"].pop(key, None)
+                    if start:
+                        doc["dates"][key] = [start, end]
+            elif op == "bell":
+                eid = req.get("id")
+                if not isinstance(eid, str) or not CAL_ID.fullmatch(eid) or not isinstance(req.get("on"), bool):
+                    raise Problem("请求格式错误。")
+                doc["bells"].pop(eid, None)
+                if not req["on"]:
+                    doc["bells"][eid] = False
+            elif op == "add":
+                name, note = _clean(req.get("name"), 40), _clean(req.get("note"), 200)
+                kind, area, lead = req.get("type", "mine"), req.get("area", "CNAF"), req.get("lead", 7)
+                if not name:
+                    raise Problem("请写这个日子的名称。")
+                start, end = days(True)          # 没有准确日期的先放「待定」
+                if isinstance(lead, bool) or not isinstance(lead, int) or not 0 <= lead <= 90:
+                    raise Problem("提前提醒的天数请填 0 到 90。")
+                if kind not in CAL_TYPES or not isinstance(area, str) or not re.fullmatch(r"[A-Z]{2}|CNAF", area):
+                    raise Problem("请求格式错误。")
+                if len(doc["custom"]) >= 200:
+                    raise Problem("自己加的日子最多 200 个，请先删掉一些旧的。")
+                item = {"id": "c_" + _key(account, name, start, now), "name": name, "note": note, "kind": kind, "area": area,
+                        "from": start, "to": end, "lead": lead, "at": now}
+                doc["custom"] = [c for c in doc["custom"] if c["id"] != item["id"]] + [item]
+            elif op == "remove":
+                rid = req.get("id")
+                if not any(c["id"] == rid for c in doc["custom"]):
+                    raise Problem("这个日子已经删掉了，请刷新。")
+                doc["custom"] = [c for c in doc["custom"] if c["id"] != rid]
+                for part in ("marks", "dates", "bells"):
+                    doc[part].pop(rid, None)
+            else:
+                raise Problem("请求格式错误。")
+            self.store.set_meta(account, "calendar", doc)
+        return {"ok": True, "calendar": doc}
 
     # —— 客户列表每行带的一小份 ——
     def lights(self, account, chats, now):

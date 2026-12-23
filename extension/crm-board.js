@@ -19,6 +19,7 @@
     {key:'all', label:'全部客户', icon:'list', group:'work'},
     {key:'quotes', label:'报价与利润', icon:'percent', wide:true, own:true, group:'deal'},
     {key:'revive', label:'沉睡激活', icon:'refresh', wide:true, own:true, group:'deal'},
+    {key:'calendar', label:'营销日历', icon:'calendar', wide:true, own:true, group:'deal'},
     {key:'inquiry', label:'询盘分析', icon:'radar', wide:true, own:true, group:'data'},
     {key:'stats', label:'数据概览', icon:'chart', wide:true, group:'data'},
   ];
@@ -1050,9 +1051,10 @@
     ui.filters.hidden = own || tasksOnly;
     if (own || (tasksOnly && !state.temp)) ui.chips.hidden = true;
     ui.main.dataset.view = state.view;
-    if (!rows.length && !['inquiry', 'home', 'quotes', 'revive'].includes(state.view)) renderNoData();
+    if (!rows.length && !['inquiry', 'home', 'quotes', 'revive', 'calendar'].includes(state.view)) renderNoData();
     else ({home:() => CRM.wbViews.renderHome(ui.main, wbCtx(now)), quotes:() => CRM.wbViews.renderQuotes(ui.main, wbCtx(now)),
       revive:() => CRM.wbViews.renderRevive(ui.main, wbCtx(now)),
+      calendar:() => CRM.calViews.renderCalendar(ui.main, wbCtx(now)),
       today:() => renderToday(visible, rows, now), focus:() => renderFocus(visible, now), stage:() => renderStage(visible, now),
       all:() => renderAll(visible, now), inquiry:() => renderInquiry(rows, now), stats:() => renderStats(visible, rows, now)})[state.view]();
     if (state.selected && state.order.includes(state.selected)) state.anchor = state.order.indexOf(state.selected);

@@ -321,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "forbidden"})
         if self.path == "/health":
             return self._json(200, {"ok": True, "model": ASR_NAME, "voice": self._voice(),
-                                    "translator": "Google", "optional": edition.AI, "version": "1.23.1",
+                                    "translator": "Google", "optional": edition.AI, "version": "1.24.0",
                                     "app": edition.NAME})
         gpt = self.server.chatgpt
         if self.path == "/settings":
