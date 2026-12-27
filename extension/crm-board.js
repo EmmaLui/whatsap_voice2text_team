@@ -463,25 +463,33 @@
     const cell = make('div', 'cell need');
     const need = M.needInfo(row);
     const mem = M.memory(row);
+    // 没有图标的第二行缩进到和上一行文字对齐；鼠标停上去能看到没显示完的全文
     const line = (cls, iconName, text, title) => {
-      const l = make('div', 'line ' + cls);
+      const l = make('div', 'line ' + cls + (iconName ? '' : ' no-icon'));
       if (iconName) l.append(icon(iconName, 14));
       l.append(make('span', 'ellipsis', text));
-      if (title) l.title = title;
+      if (title) l.title = text + '\n' + title;
       return l;
     };
+    const destLine = cls => line(cls, 'pin', M.placeText(need.dest),
+      '目的港 / 目的国家（客户原话' + (M.placeText(need.dest) === need.dest ? '' : '：' + need.dest) + '）');
     const pending = need.missing.filter(x => !(need.main && x === '车型'));
     if (need.main) {
       cell.append(line('l1', 'truck', need.main, '客户原话里提到的需求'));
-      cell.append(need.dest ? line('l2', 'pin', need.dest, '目的港 / 目的国家（客户原话）') :
-        line('l2 muted', '', '待确认：' + pending.join(' · ')));
+      cell.append(need.dest ? destLine('l2') : line('l2 muted', '', '待确认：' + pending.join(' · ')));
     } else if (need.dest) {
-      cell.append(line('l1', 'pin', need.dest, '目的港 / 目的国家（客户原话）'), line('l2 muted', '', '待确认：车型 · 数量'));
+      cell.append(destLine('l1'), line('l2 muted', '', '待确认：车型 · 数量'));
     } else if (mem.note) {
       cell.append(line('l1 note', 'note', mem.note, '你的备注'), line('l2 muted', '', M.NEED_STATE_TEXT[need.state] || '需求待确认'));
     } else if (need.state === 'empty' || need.state === 'partial') {
-      cell.append(line('l1 muted', 'sparkles', row.ai?.reason || '暂未提取到需求', 'AI 的判断'),
-        line('l2 muted', '', '暂未提取到需求'));
+      // 没提取到需求时，把 AI 的判断放宽到两行；连判断也没有就写清楚还差什么
+      if (row.ai?.reason) {
+        const why = line('l1 muted need-why', 'sparkles', row.ai.reason, 'AI 的判断。暂未提取到需求');
+        why.querySelector('.ellipsis').className = 'clamp2';
+        cell.append(why);
+      } else {
+        cell.append(line('l1 muted', 'sparkles', '暂未提取到需求'), line('l2 muted', '', '待确认：' + need.missing.join(' · ')));
+      }
     } else {
       cell.append(line('l1 muted state-' + need.state, need.state === 'failed' ? 'alert' : need.state === 'analyzing' ? 'refresh' : '',
         M.NEED_STATE_TEXT[need.state]), line('l2 muted', '', need.state === 'failed' ? row.error || '稍后会自动重试' : need.state === 'unscored' ? '有新来信时会自动分析' : ''));
@@ -515,24 +523,28 @@
     l1.append(U.gradeBadge(row));
     const stage = U.stageChip(M.stageOf(row));
     if (stage) l1.append(stage);
+    cell.append(l1);
+    // 第二行：意向分在最前面，后面是约定、分析状态、成交阻碍；放不下就换行，不压到旁边的「需求」
+    const l2 = make('div', 'line l2 muted');
     const intent = row.wb?.intent;
     if (intent && intent.score !== null && intent.score !== undefined && intent.status !== 'won') {
       const ch = intent.change && !intent.change.first && intent.change.delta ? (intent.change.delta > 0 ? ' ↑' : ' ↓') + Math.abs(intent.change.delta) : '';
-      l1.append(U.pill('intent-pill' + (ch.includes('↑') ? ' is-up' : ch ? ' is-down' : ''), '意向 ' + intent.score + ch,
+      l2.append(U.pill('intent-pill' + (ch.includes('↑') ? ' is-up' : ch ? ' is-down' : ''), '意向 ' + intent.score + ch,
         '采购意向 0–100（按客户原话里的采购信号算，不是成交概率）' + (intent.change?.reason ? '：' + intent.change.reason : '')));
     }
-    cell.append(l1);
-    const l2 = make('div', 'line l2 muted');
     const lights = row.wb || {};
     if (lights.me || lights.customer) {
-      l2.append(U.pill('task-pill' + (lights.overdue ? ' is-late' : ''), [lights.me ? '我答应 ' + lights.me : '', lights.customer ? '客户答应 ' + lights.customer : '']
-        .filter(Boolean).join(' · ') + (lights.overdue ? '（逾期 ' + lights.overdue + '）' : ''), '双方未完成的约定'));
+      const text = [lights.me ? '我答应 ' + lights.me : '', lights.customer ? '客户答应 ' + lights.customer : '']
+        .filter(Boolean).join(' · ') + (lights.overdue ? '（逾期 ' + lights.overdue + '）' : '');
+      l2.append(U.pill('task-pill' + (lights.overdue ? ' is-late' : ''), text, text + '\n双方未完成的约定'));
     }
-    if (row.aiStale) l2.append(U.pill('flag-stale', '有新来信待分析', '上次分析之后客户又发了消息'));
+    if (row.aiStale) l2.append(U.pill('flag-stale', '分析待更新', '有新来信：上次分析之后客户又发了消息'));
     else if (row.scoring === 'working' || row.scoring === 'queued') l2.append(make('span', '', '分析中…'));
     else if (row.blockers?.length) {
-      l2.append(icon('flag', 12), make('span', 'ellipsis', row.blockers.join('、')));
-      l2.title = '成交阻碍：' + row.blockers.join('、');
+      const block = make('span', 'blk');
+      block.append(icon('flag', 12), make('span', 'ellipsis', row.blockers.join('、')));
+      block.title = '成交阻碍：' + row.blockers.join('、');
+      l2.append(block);
     }
     if (l2.children.length) cell.append(l2);
     return cell;
@@ -542,6 +554,7 @@
     const info = M.statusInfo(row, now, state.data.intervals);
     const l2 = make('div', 'line l2 muted ellipsis', info.sub);
     cell.append(U.statusLine(info, 'line l1'), l2);
+    cell.title = [info.label, info.sub].filter(Boolean).join('\n');
     return cell;
   }
   function actionCell(row) {
@@ -723,7 +736,7 @@
     const need = M.needInfo(row);
     const needLine = make('div', 'card-need');
     if (need.main || need.dest) {
-      needLine.append(icon('truck', 14), make('span', 'ellipsis', [need.main, need.dest].filter(Boolean).join('  →  ')));
+      needLine.append(icon('truck', 14), make('span', 'ellipsis', [need.main, M.placeText(need.dest)].filter(Boolean).join('  →  ')));
     } else {
       needLine.classList.add('muted');
       needLine.append(icon('truck', 14), make('span', '', need.state === 'empty' || need.state === 'partial' ? '需求待确认' : M.NEED_STATE_TEXT[need.state]));

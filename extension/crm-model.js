@@ -145,6 +145,12 @@
     else state = missing.length ? 'partial' : 'full';
     return {main, dest, known, missing, state, fields:f, failed:row.scoring === 'error'};
   }
+  // 目的地正好是一个国家名时写成中文（tanzania / ZIMBABWE → 坦桑尼亚 / 津巴布韦）；港口、城市照客户原话
+  function placeText(raw) {
+    const text = String(raw || '').trim();
+    const key = text.toLowerCase().replace(/[.\s]+$/, '');
+    return (key && (CRM.geo?.countries || []).find(c => c.en.toLowerCase() === key)?.zh) || text;
+  }
   const NEED_STATE_TEXT = {unscored:'尚未分析', analyzing:'分析中…', failed:'打分失败', empty:'暂未提取到需求'};
   const noteLine = note => String(note || '').split(/\n/).map(s => s.trim()).find(Boolean) || '';
 
@@ -407,7 +413,7 @@
     MINUTE, HOUR, DAY, WEEK, PIPELINE, SIDE, UNKNOWN_STAGE, FIELD_ORDER, FIELD_LABELS, GRADE_RANK, STAGE_RANK,
     SORTS, FLAG_LABELS, NEED_STATE_TEXT, FOCUS_STAGES, QUOTED,
     startOfDay, dayDiff, isoDay, addDays, clock, duration, dayLabel, stamp, nextMonday, localInfo,
-    digitsOf, phoneLike, formatPhone, initials, identity, needInfo, noteLine, memory,
+    digitsOf, phoneLike, formatPhone, initials, identity, needInfo, placeText, noteLine, memory,
     ruleText, statusInfo, todayGroup, nextStep, priority, sortRows, focusSort,
     searchMatch, isFocus, stageOf, emptyFilter, filterActive, matches, calendarMatch,
     metrics, calendar, breakdown, stageColumns, quickDates,

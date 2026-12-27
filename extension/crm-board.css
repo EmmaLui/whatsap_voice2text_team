@@ -319,7 +319,8 @@ body.drawer-mode.drawer-open .scrim { display: block; }
 /* —— 客户行 —— */
 .list { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow-sm); }
 .crow {
-  display: grid; grid-template-columns: 28px 36px minmax(170px, 1.25fr) minmax(118px, 0.85fr) minmax(160px, 1.4fr) minmax(150px, 1fr) auto;
+  /* 最后一列固定宽：表头和每一行（有没有「本轮已处理」按钮）的列都对得齐 */
+  display: grid; grid-template-columns: 28px 36px minmax(170px, 1.2fr) minmax(148px, 0.95fr) minmax(150px, 1.35fr) minmax(144px, 0.95fr) 126px;
   align-items: center; gap: 12px; min-height: 68px; padding: 10px 16px 10px 8px; border-bottom: 1px solid var(--line);
   background: var(--surface); cursor: pointer; outline-offset: -2px;
 }
@@ -335,7 +336,15 @@ body.drawer-mode.drawer-open .scrim { display: block; }
 .who .name { font-size: 14px; font-weight: 600; }
 .who .country { color: var(--text-2); }
 .tail { color: var(--text-3); }
+.tags .l1 { gap: 8px; }                          /* 给「手」角标留出位置 */
+.tags .l2 { flex-wrap: wrap; gap: 4px 6px; }
+.tags .l2 > * { max-width: 100%; }
+.blk { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .need .l1 { color: var(--text); }
+.need .no-icon { padding-left: 20px; }           /* 图标 14 + 间距 6 */
+.need .need-why { align-items: flex-start; }
+.need .need-why .icon { margin-top: 2px; }
+.clamp2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0; overflow-wrap: anywhere; }
 .need .l1 .icon, .need .l2 .icon { color: var(--text-3); }
 .need .l1.muted { color: var(--text-3); }
 .need .l1.note { color: var(--text-2); }
@@ -830,8 +839,16 @@ textarea.mem-input { height: auto; padding: 6px 8px; resize: vertical; line-heig
   .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .cal-day { padding: 8px; }
 }
+/* 右边还开着客户详情、窗口又不宽时：列收窄一点，「打开聊天」只留图标，免得被挤出去 */
+@media (min-width: 1180px) and (max-width: 1379px) {
+  body:not(.drawer-mode) .crow:not(.irow) {
+    grid-template-columns: 28px 36px minmax(132px, 1.2fr) minmax(128px, 0.9fr) minmax(96px, 1.2fr) minmax(142px, 0.9fr) 66px; gap: 10px;
+  }
+  body:not(.drawer-mode) .crow:not(.irow) .btn-chat { width: 32px; padding: 0; }
+  body:not(.drawer-mode) .crow:not(.irow) .btn-chat > span { display: none; }
+}
 @media (max-width: 1023px) {
-  .crow { grid-template-columns: 28px 36px minmax(160px, 1.2fr) minmax(110px, 0.8fr) minmax(150px, 1fr) auto; }
+  .crow { grid-template-columns: 28px 36px minmax(160px, 1.2fr) minmax(132px, 0.8fr) minmax(144px, 1fr) 126px; }
   .crow > .need { display: none; }
   .crow-head > :nth-child(5) { display: none; }
   .cal-foot { display: none; }
@@ -1623,8 +1640,8 @@ textarea.input { height: auto; min-height: 56px; padding: 6px 8px; line-height: 
 .temp-label { color: var(--primary); font-weight: 500; }
 .chip-temp { border-color: var(--primary-line); background: var(--primary-soft); color: var(--primary); }
 .intent-pill, .task-pill {
-  display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 10px; font-size: 11.5px; white-space: nowrap;
-  background: var(--chip); color: var(--text-2);
+  display: inline-block; height: 20px; line-height: 20px; padding: 0 7px; border-radius: 10px; font-size: 11.5px; white-space: nowrap;
+  background: var(--chip); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
 }
 .intent-pill.is-up { background: var(--primary-soft); color: var(--primary); }
 .intent-pill.is-down { background: var(--amber-soft); color: var(--amber); }

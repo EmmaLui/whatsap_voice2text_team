@@ -1670,7 +1670,8 @@ class Bench:
                 "check": "" if verified else "最近一次同步没在网页版列表里看到这个聊天，联系前先在手机上核对有没有新消息",
                 "name": rec.get("name", ""), "phone": rec.get("phone", ""), "country": rec.get("country", ""),
                 "iso": rec.get("iso", ""), "zones": rec.get("zones", []), "tzUnknown": tz is None, "tzMulti": multi,
-                "grade": rec.get("grade") or ai.get("grade", ""), "historyScore": max((d["base"] for d in view["deals"]), default=0),
+                "grade": follow.get("grade", rec.get("grade") or ai.get("grade", "")),
+                "historyScore": max((d["base"] for d in view["deals"]), default=0),
                 "counter": counter[-1] if counter else None, **extra,
             })
         out.sort(key=lambda c: (not c["verified"], c["rank"]))
@@ -1911,7 +1912,8 @@ class Bench:
             "name": rec.get("name", ""), "phone": rec.get("phone", ""), "saved": rec.get("saved", False),
             "phoneCountry": rec.get("country", ""), "iso": rec.get("iso", ""), "zones": rec.get("zones", []),
             "tzUnknown": tz is None, "tzMulti": multi,
-            "grade": rec.get("grade") or ai.get("grade", ""), "gradeManual": bool(rec.get("grade")),
+            "grade": (follow_row or {}).get("grade", rec.get("grade") or ai.get("grade", "")),
+            "gradeManual": bool(rec.get("grade")),
             "stage": stage, "intent": intent, "need": need,
             "summary": rec.get("note") or ((mem or {}).get("summary") or {}).get("text", ""),
             "summarySource": "note" if rec.get("note") else "ai",

@@ -26,16 +26,43 @@ async function crmPage(req) {
     // 我方消息只算发送成功的（ack ≥ 1）；发送中、发送失败的不算。自动接待的海报也不算我方人工消息。
     const sentOk = m => mine(m) !== true || !(typeof m.ack === 'number' && m.ack < 1);
     const marks = Array.isArray(req.marks) ? req.marks.filter(x => typeof x === 'string' && x) : [];
+    // 看问候模板，不能只凭图片说明里有公司名就把人工报价当成自动接待。
     const greet = m => mine(m) === true && m.type === 'image' && typeof m.caption === 'string' &&
-      (m.caption.includes('Yuanqi Trucks') || marks.some(x => m.caption.trim().startsWith(x)));
+      (/^(?:Welcome to|Karibu|Bonjour, merci de contacter) Yuanqi Trucks\b/i.test(m.caption.trim()) ||
+       marks.some(x => m.caption.trim().startsWith(x)));
     function autoOf(list) {
-      const out = new Set();
-      for (const g of list.filter(greet)) {
-        out.add(g);
-        // 第一张海报不带字：和带接待文字的那张前后 3 分钟内的无字图片，算同一次自动接待
-        for (const m of list) if (mine(m) === true && m.type === 'image' && !m.caption && Math.abs(stamp(m) - stamp(g)) < 180000) out.add(m);
+      const auto = new Set();
+      let poster, welcome, incoming;
+      for (const m of list) {
+        if (mine(m) === false) { incoming = m; continue; }
+        if (!sentOk(m)) continue;
+        if (greet(m)) {
+          poster ||= m;
+          auto.add(m);
+          // 同批无字海报不算人工消息，也不单独用作已接待的证据。
+          for (const x of list) if (mine(x) === true && x.type === 'image' && !x.caption &&
+              Math.abs(stamp(x) - stamp(m)) < 180000) auto.add(x);
+        } else {
+          const ad = incoming?.ctwaContext || incoming?.externalAdReply || incoming?.referral;
+          const adWelcome = m.type === 'chat' && ad?.automatedGreetingMessageShown === true &&
+            stamp(m) - stamp(incoming) <= 90000 && typeof m.body === 'string' && m.body.trim() &&
+            m.body.trim() === String(ad.greetingMessageBody || '').trim();
+          if (/^automated_gree/i.test(m.type || '') || adWelcome) {
+            auto.add(m);
+            if (incoming) welcome ||= m;
+          }
+        }
       }
-      return out;
+      // 广告欢迎语之后还可能再发两张海报，以带问话的海报为准。时间只精确到秒，同秒按聊天顺序。
+      const g = poster || welcome;
+      const evidence = {inboundAt:stamp(incoming)};
+      if (g && stamp(g)) {
+        evidence.greetingAt = stamp(g);
+        if (stamp(incoming) === stamp(g) && list.indexOf(incoming) > list.indexOf(g)) {
+          evidence.sameSecondReply = stamp(g);
+        }
+      }
+      return {auto, evidence};
     }
     const readable = m => activity(m) && m.type !== 'ciphertext' && sentOk(m);
     const aliases = chat => [...new Set([chat.id, chat.contact?.id, chat.contact?.phoneNumber,
@@ -89,6 +116,9 @@ async function crmPage(req) {
       const now = Date.now(), since = now - (req.days || 90) * DAY, deadline = now + 15000;
       const me = selfId();
       const rows = [], slow = [], older = [];
+      const loadEarlier = mod('WAWebChatLoadMessages')?.loadEarlierMsgs;
+      const checked = window[Symbol.for('yuanqi.crm.greeting.1')] ||= new Set();
+      let checks = 8;
       for (const chat of Chat.getModelsArray()) {
         // 个别聊天读不了就跳过，不影响其他客户
         try {
@@ -104,8 +134,21 @@ async function crmPage(req) {
           const row = {id, phone, name:name.trim().slice(0, 80), saved:contact.isMyContact === true,
             archived:chat.archive === true, unread:Math.max(0, Number(chat.unreadCount) || 0),
             last, lastIn:0, lastOut:0, src:'', outManual:0, replyAt:0};
-          const loaded = (chat.msgs?.getModelsArray?.() || []).filter(activity).sort((a, b) => stamp(a) - stamp(b));
-          const auto = autoOf(loaded);
+          const messages = () => (chat.msgs?.getModelsArray?.() || []).filter(activity).sort((a, b) => stamp(a) - stamp(b));
+          let loaded = messages();
+          // 旧聊天可能只载入了最后一两条。每次同步限量往前读一批，不打开聊天、不改已读。
+          const state = chat.msgs?.msgLoadState;
+          if (marks.length && loadEarlier && state && !state.noEarlierMsgs && !state.isLoadingEarlierMsgs &&
+              checks && !checked.has(id) && loaded.length < 16 && !loaded.some(greet) && Date.now() < now + 4000) {
+            checks--;
+            checked.add(id);
+            try {
+              await limit(loadEarlier({chat}), 4000);
+              loaded = messages();
+            } catch { /* 不用残缺记录猜测是否接待过 */ }
+          }
+          const {auto, evidence} = autoOf(loaded);
+          Object.assign(row, evidence);
           let prev = '';
           for (const m of loaded) {
             if (mine(m) === false) row.lastIn = Math.max(row.lastIn, stamp(m));
@@ -120,7 +163,10 @@ async function crmPage(req) {
             prev = mine(m) === true ? 'sales' : 'customer';
           }
           const got = chat.lastReceivedKey && Msg?.get?.(chat.lastReceivedKey);
-          if (activity(got)) row.lastIn = Math.max(row.lastIn, stamp(got));
+          if (activity(got) && mine(got) === false) {
+            row.inboundAt = Math.max(row.inboundAt, stamp(got));
+            row.lastIn = Math.max(row.lastIn, stamp(got));
+          }
           const old = memo.get(id);
           if (old?.last === last) {
             row.lastIn = Math.max(row.lastIn, old.lastIn);
@@ -140,13 +186,14 @@ async function crmPage(req) {
         while (next < slow.length && Date.now() < deadline) {
           const [chat, row] = slow[next++];
           const got = await fetchLast(chat).catch(() => null);
-          if (!activity(got)) continue;
+          if (!activity(got) || mine(got) !== false) continue;
+          row.inboundAt = Math.max(row.inboundAt, stamp(got));
           row.lastIn = Math.max(row.lastIn, stamp(got));
           if (stamp(got) < row.last - 60000) row.lastOut = Math.max(row.lastOut, row.last);
         }
       }));
       for (const row of rows) {
-        // 有未读，最新一条一定是客户发的
+        // 待办沿用未读估算，分级只用实际见到的 inboundAt。
         if (row.unread > 0) row.lastIn = Math.max(row.lastIn, row.last);
         if (Math.max(row.lastIn, row.lastOut) >= row.last - 60000) {
           memo.set(row.id, {last:row.last, lastIn:row.lastIn, lastOut:row.lastOut, src:row.src,
@@ -178,7 +225,6 @@ async function crmPage(req) {
         return {texts, ours};
       }
       const tried = window[Symbol.for('yuanqi.crm.tail.1')] ||= new Map();
-      const loadEarlier = mod('WAWebChatLoadMessages')?.loadEarlierMsgs;
       let budget = 12;
       for (const row of rows.filter(r => r.lastIn > r.lastOut).sort((a, b) => b.lastIn - a.lastIn)) {
         try {
@@ -253,7 +299,7 @@ async function crmPage(req) {
         }
       }
       const sorted = all().sort((a, b) => stamp(a) - stamp(b));
-      const auto = autoOf(sorted);
+      const {auto, evidence} = autoOf(sorted);
       const usable = sorted.filter(m => readable(m) && stamp(m) > 0 && msgId(m) && !auto.has(m));
       const fresh = usable.filter(m => stamp(m) >= floor);
       const picked = fresh.slice(-max);
@@ -261,7 +307,7 @@ async function crmPage(req) {
       const context = since ? usable.slice(Math.max(0, first - keep), first) : [];
       const low = earliest();
       return {state:'ok', me:selfId(), lines:picked.map(line), context:context.map(line),
-        coverage:{earliest:Number.isFinite(low) ? low : 0, reason:picked.length < fresh.length ? 'max' : reason,
+        coverage:{...evidence, earliest:Number.isFinite(low) ? low : 0, reason:picked.length < fresh.length ? 'max' : reason,
           loaded:usable.length, media:picked.filter(m => m.type !== 'chat').length,
           unreadable:sorted.filter(m => m.type === 'ciphertext' && stamp(m) >= floor).length}};
     }

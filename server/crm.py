@@ -73,11 +73,40 @@ def _int(value):
 
 
 REASONS = ("start", "days", "since", "max", "time", "stalled", "error", "unsupported", "")
+GREETING_TIMES = ("greetingAt", "inboundAt", "sameSecondReply")
+WAITING_FOR_GREETING_REPLY = "客户还没回复自动接待，暂不分级。"
+
+
+def _record_greeting(rec, evidence, now):
+    """列表和读历史都能补齐证据。聊天只载入了部分消息时，不能把见过的回复抹掉。"""
+    for key in GREETING_TIMES:
+        t = _int(evidence.get(key))
+        if rec.get(key, 0) < t <= now + HOUR:
+            rec[key] = t
+
+
+def _ungraded_reason(rec, basis):
+    """客户首次来信、未读标记和我方后续追问都不算对自动接待的回复。"""
+    sent = rec.get("greetingAt", 0)
+    if not sent:
+        return ""
+    if rec.get("inboundAt", 0) <= sent and rec.get("sameSecondReply") != sent:
+        return WAITING_FOR_GREETING_REPLY
+    if basis and basis < sent:
+        return "客户已回复，等待根据新消息分级。"
+    return ""
+
+
+def _board_ai(rec):
+    """统一处理旧版评级和同步途中返回的分析，手动等级仍由使用方优先取用。"""
+    ai = rec.get("ai") or {}
+    reason = _ungraded_reason(rec, ai.get("basis"))
+    return dict(ai, grade="", reason=reason) if reason else ai
 
 
 def _coverage(value):
     """插件说明这次读到了多少：最早一条的时间、为什么停下、网页版里总共载入了多少条。"""
-    if not isinstance(value, dict) or not set(value) <= {"earliest", "reason", "loaded", "media", "unreadable"} \
+    if not isinstance(value, dict) or not set(value) <= {"earliest", "reason", "loaded", "media", "unreadable", *GREETING_TIMES} \
             or value.get("reason", "") not in REASONS:
         raise Problem("请求格式错误。")
     return {"earliest": _int(value.get("earliest")), "reason": value.get("reason", ""),
@@ -211,6 +240,7 @@ class Book:
                 # 我方人工发出且发送成功的最后一条（不含自动接待）；我方回应客户来信的最后一次
                 "outManual": min(_int(item.get("outManual")), now + HOUR),
                 "replyAt": min(_int(item.get("replyAt")), now + HOUR),
+                "greeting": {key: item.get(key) for key in GREETING_TIMES},
                 # 客户最后是不是只回了客套话：True 词表认得（AI 再复核），"ask" 等 AI 判断，False 肯定不是，None 表示这次没看全
                 "courtesy": item["courtesy"] if item.get("courtesy") in (True, False, "ask")
                             and isinstance(item["courtesy"], (bool, str)) else None,
@@ -220,6 +250,7 @@ class Book:
             chats = self.data["chats"]
             for item in incoming:
                 rec = chats.setdefault(item["id"], {"first": item["last"] or now})
+                _record_greeting(rec, item.pop("greeting"), now)
                 courtesy, read = item.pop("courtesy"), item["lastIn"]
                 # 记下是哪条来信；客户再来新消息，这个判断就不管用了
                 if courtesy is not None and read and read >= rec.get("lastIn", 0):
@@ -423,6 +454,11 @@ class Book:
                     raise Problem("这个聊天现在不需要分析。")
             else:
                 self._job_fed(account["id"], chat)
+            _record_greeting(rec, req["coverage"], now)
+            # 部分窗口可能只读到客户回信，没读到更早的接待。正文的方向也能核实来信。
+            incoming = max((line["t"] for line in context + lines if line["role"] == "customer"), default=0)
+            if rec.get("inboundAt", 0) < incoming <= now + HOUR:
+                rec["inboundAt"] = incoming
             rec["busy"] = now
             self._save()
         return self.pool.submit(self._digest, account["id"], chat, mode, lines, context, info, complete)
@@ -465,6 +501,9 @@ class Book:
                 doc, _ = memory.analyze(doc, new, ctx, counted, now, first_day=first_day, inquiry=judged, bench=found,
                                         zone=(tz, True))
                 memory.cover(doc, new, info, mode, now)
+                # 仍然提取客户需求、约定和报价，自动接待尚未获回复时不保存模型猜的等级。
+                if _ungraded_reason(rec, doc["coverage"]["to"]):
+                    doc["grade"] = doc["reason"] = ""
                 saved = self.memory.put(account, chat, doc, mode, expect=old.get("rev", 0) if old else 0)
                 self.bench.ingest(account, chat, rec, found, new, mode, saved["rev"], now)
             if inq_doc and (judged or new):
@@ -573,7 +612,7 @@ class Book:
             last = max(rec.get("lastIn", 0), rec.get("lastOut", 0), rec.get("last", 0))
             if scope != "one" and now - last > TRACK_DAYS * DAY and not rec.get("next"):
                 continue
-            ai = rec.get("ai") or {}
+            ai = _board_ai(rec)
             grade = rec.get("grade") or ai.get("grade") or ""
             stage = ai.get("stage") or ""
             focus = grade in ("A", "B") or stage in FOCUS_STAGES or rec.get("star") is True
@@ -1362,7 +1401,8 @@ class Book:
             rec = self.data["chats"].get(chat)
             if not rec:
                 raise Problem("找不到这个客户，请刷新看板。")
-            legacy = dict(rec.get("ai") or {})
+            rec = dict(rec)
+            legacy = dict(_board_ai(rec))
             account = self.account
             info = {"noai": rec.get("noai") is True, "busy": bool(rec.get("busy")), "error": rec.get("error", "")}
         doc, revisions = None, 0
@@ -1371,6 +1411,10 @@ class Book:
             revisions = self.memory.revisions(account["id"], chat)
         if not doc and legacy.get("at"):
             doc = memory.from_legacy(account["id"] if account else "", chat, legacy)
+        if doc:
+            reason = _ungraded_reason(rec, (doc.get("coverage") or {}).get("to"))
+            if reason:
+                doc = dict(doc, grade="", reason=reason)
         return dict(info, ok=True, account=account, doc=memory.public(doc), revisions=revisions,
                     labels={"facts": memory.FACT_LABELS, "items": memory.ITEM_LABELS, "events": memory.EVENT_LABELS},
                     fields=memory.FACTS, choices={k: list(v) for k, v in memory.NORMALIZED.items()},
@@ -1644,7 +1688,7 @@ class Book:
             if not last or (now - last > TRACK_DAYS * DAY and not rec.get("next") and chat not in keep):
                 continue
             row = follow(rec, now, holds.get(chat, 0))
-            ai = rec.get("ai") or {}
+            ai = _board_ai(rec)
             row.update({
                 "id": chat, "name": rec.get("name", ""), "phone": rec.get("phone", ""),
                 "saved": rec.get("saved", False), "country": rec.get("country", ""),
@@ -1695,7 +1739,7 @@ def follow(rec, now, hold=0):
 
     hold：客户说过「X 日以后再联系」的那一天（工作台的联系约定）。跟进日不早于这一天，期间发过资料也不取消。
     """
-    grade = rec.get("grade") or (rec.get("ai") or {}).get("grade") or ""
+    grade = rec.get("grade") or _board_ai(rec).get("grade") or ""
     last_in, last_out = rec.get("lastIn", 0), rec.get("lastOut", 0)
     last = max(last_in, last_out, rec.get("last", 0))
     interval = INTERVALS.get(grade, INTERVALS["C"]) * DAY
