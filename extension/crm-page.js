@@ -248,6 +248,46 @@ async function crmPage(req) {
       return {state:'ok', rows, older, partial:next < slow.length, me};
     }
 
+    // 历史客户补核对「有没有发过自动接待、客户之后回没回」：往前翻到接待海报、聊天开头，或翻够 8 批为止。
+    // 只读本机记录，不打开聊天、不改已读，只交回时间，不交正文。
+    if (req.op === 'greeting') {
+      const loader = mod('WAWebChatLoadMessages')?.loadEarlierMsgs;
+      const queue = (Array.isArray(req.chats) ? req.chats : []).slice(0, 40), items = [];
+      const deadline = Date.now() + Math.max(1000, Math.min(45000, Number(req.ms) || 40000));
+      let next = 0;
+      const one = async id => {
+        const chat = find(id);
+        if (!chat) return {chat:id, state:'retry'};
+        const read = () => autoOf((chat.msgs?.getModelsArray?.() || []).filter(activity)
+          .sort((a, b) => stamp(a) - stamp(b))).evidence;
+        let evidence = read(), state = '', stalls = 0;
+        for (let n = 0; !state; n++) {
+          const load = chat.msgs?.msgLoadState;
+          if (evidence.greetingAt) state = 'found';
+          else if (load?.noEarlierMsgs || n >= 8) state = 'none';
+          else if (!loader || Date.now() > deadline || stalls >= 2) state = 'retry';
+          if (state) break;
+          const before = chat.msgs.getModelsArray().length;
+          if (!load?.isLoadingEarlierMsgs) {
+            try { await limit(loader({chat}), 6000); } catch { state = 'retry'; break; }
+          }
+          if (chat.msgs.getModelsArray().length === before) {
+            stalls++;
+            await new Promise(r => setTimeout(r, 300));
+          }
+          evidence = read();
+        }
+        return {chat:id, state, ...evidence};
+      };
+      await Promise.all([0, 1].map(async () => {
+        while (next < queue.length && Date.now() < deadline) {
+          const id = queue[next++];
+          items.push(await one(id).catch(() => ({chat:id, state:'retry'})));
+        }
+      }));
+      return {state:'ok', me:selfId(), items};
+    }
+
     const tags = {image:'[图片]', video:'[视频]', document:'[文件]', sticker:'[贴图]', location:'[位置]',
       vcard:'[名片]', multi_vcard:'[名片]', ptt:'[语音]', audio:'[语音]', poll_creation:'[投票]', gif:'[动图]'};
     // 图片、语音等的 body 可能是缩略图数据，只有文字消息才读 body；附件只留标记和说明文字

@@ -123,6 +123,7 @@ def morning(date):
     return int(datetime.strptime(date + " 09:00", "%Y-%m-%d %H:%M").timestamp() * 1000)
 
 
+GREETING_BATCH = 40             # 一次同步最多核对几位历史客户的自动接待
 COURTESY_BATCH = 15             # 一次最多问几位
 COURTESY_RETRY = 15 * 60000     # 没问成，隔多久再问
 COURTESY_INSTRUCTIONS = """You triage a truck exporter's WhatsApp inbox. For each numbered chat you get the salesperson's last
@@ -292,6 +293,7 @@ class Book:
             for pick in picks:
                 self.issued[pick["chat"]] = now
             asks = self._courtesy_picks(unsure, now) if can_score and self.settings["scoring"] else []
+            greet = self._greeting_picks(now) if account else []
             inquire = self._inquire_picks(now)
             for pick in inquire:
                 self.inq_issued[pick["chat"]] = now
@@ -307,7 +309,7 @@ class Book:
             except Exception as exc:                     # 记账失败不影响同步本身
                 import logging
                 logging.getLogger("whatsapp-voice2text").warning("工作台记账没完成：%s", type(exc).__name__)
-        return {"ok": True, "analyze": picks, "inquire": inquire, "courtesy": asks, "count": len(incoming), "skipped": skipped}
+        return {"ok": True, "analyze": picks, "inquire": inquire, "courtesy": asks, "greeting": greet, "count": len(incoming), "skipped": skipped}
 
     def _pick(self, now):
         """挑出客户有新消息、需要更新记忆的聊天。初始化任务进行中时不挑，免得同时读 WhatsApp。"""
@@ -348,6 +350,49 @@ class Book:
             since = cov.get("to", 0) if mem and not mem.get("legacy") else 0
             pool.append((not want, not out > mark, -latest, chat, since))
         return [{"chat": chat, "since": since} for *_, chat, since in sorted(pool)[:PER_SYNC]]
+
+    # —— 历史客户：有没有发过自动接待、之后回没回 ——
+    def _greeting_picks(self, now):
+        """有 AI 等级、还不知道发没发过自动接待的客户。C 类和最近来信的先核对，没读成的最多试 3 次。"""
+        out = []
+        for chat, rec in self.data["chats"].items():
+            last = max(rec.get("lastIn", 0), rec.get("lastOut", 0), rec.get("last", 0))
+            grade = (rec.get("ai") or {}).get("grade")
+            if not grade or rec.get("greetingAt") or rec.get("greetChecked") or rec.get("greetTries", 0) >= 3 \
+                    or rec.get("hidden") or now - last > TRACK_DAYS * DAY:
+                continue
+            out.append((rec.get("greetTries", 0), grade != "C", -last, chat))
+        return [chat for *_, chat in sorted(out)[:GREETING_BATCH]]
+
+    def greeting(self, req):
+        if not isinstance(req, dict) or set(req) != {"account", "items"} or not isinstance(req["items"], list) \
+                or not 1 <= len(req["items"]) <= GREETING_BATCH:
+            raise Problem("请求格式错误。")
+        for x in req["items"]:
+            if not isinstance(x, dict) or not {"chat", "state"} <= set(x) <= {"chat", "state", *GREETING_TIMES} \
+                    or not isinstance(x["chat"], str) or x["state"] not in ("found", "none", "retry"):
+                raise Problem("请求格式错误。")
+        now = self.clock()
+        done = silent = 0
+        with self.lock:
+            account = self.account
+            if not account or req["account"] != account["id"]:
+                raise Problem("WhatsApp 账号和看板记录的不一致，请刷新 WhatsApp 网页版后再试。")
+            for x in req["items"]:
+                rec = self.data["chats"].get(x["chat"])
+                if not rec:
+                    continue
+                _record_greeting(rec, x, now)
+                if x["state"] == "retry":
+                    rec["greetTries"] = rec.get("greetTries", 0) + 1
+                    continue
+                rec["greetChecked"] = now
+                rec.pop("greetTries", None)
+                done += 1
+                silent += _ungraded_reason(rec, 0) == WAITING_FOR_GREETING_REPLY
+            self._save()
+            left = len(self._greeting_picks(now))
+        return {"ok": True, "done": done, "silent": silent, "retry": len(req["items"]) - done, "more": left > 0}
 
     # —— 客户最后几句是不是客套话：几位合在一起问一次 AI ——
     def _courtesy_picks(self, unsure, now):

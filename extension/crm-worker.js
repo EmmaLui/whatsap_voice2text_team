@@ -251,6 +251,14 @@
       for (const item of inquire.slice(0, 6)) {
         try { await inquireOne(target, item, account); } catch {}
       }
+      // 历史客户：核对有没有发过自动接待、之后回没回（本机服务记着谁核对过，刷新网页也不会从头来）
+      const greet = account ? (reply.greeting || []).filter(id => CHAT.test(id)).slice(0, 40) : [];
+      if (greet.length) {
+        try {
+          const got = await inPage(target, {op:'greeting', chats:greet, marks:MARKS, ms:40000});
+          if (got.state === 'ok' && got.items.length) await post('/crm/greeting', {account:account.id, items:got.items});
+        } catch (err) { report('核对历史接待', err.message); }
+      }
       return {ok:true, count:list.rows.length, partial:list.partial === true};
     })().finally(() => { syncing = null; });
     return syncing;

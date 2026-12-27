@@ -321,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "forbidden"})
         if self.path == "/health":
             return self._json(200, {"ok": True, "model": ASR_NAME, "voice": self._voice(),
-                                    "translator": "Google", "optional": edition.AI, "version": "1.24.1",
+                                    "translator": "Google", "optional": edition.AI, "version": "1.24.2",
                                     "app": edition.NAME})
         gpt = self.server.chatgpt
         if self.path == "/settings":
@@ -591,6 +591,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, result)
             if self.path == "/crm/score":
                 return self._json(410, {"error": "插件版本旧了，请在 Chrome 扩展程序页面重新加载 WhatsApp 插件。"})
+            if self.path == "/crm/greeting":
+                result = book.greeting(req)
+                log.info("核对历史接待：完成 %d 位，其中 %d 位没回接待，%d 位没读成，%s", result["done"], result["silent"],
+                         result["retry"], "还有没核对的" if result["more"] else "全部核对完")
+                return self._json(200, result)
             if self.path == "/crm/courtesy":
                 pid = self._active_profile()
                 if not pid:
