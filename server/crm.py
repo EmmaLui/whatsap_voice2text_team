@@ -75,6 +75,7 @@ def _int(value):
 REASONS = ("start", "days", "since", "max", "time", "stalled", "error", "unsupported", "")
 GREETING_TIMES = ("greetingAt", "inboundAt", "sameSecondReply")
 WAITING_FOR_GREETING_REPLY = "客户还没回复自动接待，暂不分级。"
+NEVER_SPOKE = "客户还没发过消息，暂不分级。"
 
 
 def _record_greeting(rec, evidence, now):
@@ -89,6 +90,12 @@ def _ungraded_reason(rec, basis):
     """客户首次来信、未读标记和我方后续追问都不算对自动接待的回复。"""
     sent = rec.get("greetingAt", 0)
     if not sent:
+        # 没有自动接待，但核对过整段聊天：都是我方发的，客户从没说过话
+        checked, spoke = rec.get("silentAt", 0), rec.get("inboundAt", 0)
+        if checked and not spoke:
+            return NEVER_SPOKE
+        if checked and basis and basis <= checked and basis < spoke:
+            return "客户已回复，等待根据新消息分级。"
         return ""
     if rec.get("inboundAt", 0) <= sent and rec.get("sameSecondReply") != sent:
         return WAITING_FOR_GREETING_REPLY
@@ -358,18 +365,29 @@ class Book:
         for chat, rec in self.data["chats"].items():
             last = max(rec.get("lastIn", 0), rec.get("lastOut", 0), rec.get("last", 0))
             grade = (rec.get("ai") or {}).get("grade")
-            if not grade or rec.get("greetingAt") or rec.get("greetChecked") or rec.get("greetTries", 0) >= 3 \
+            # 1.24.2 核对过、但当时没留意「客户从没说过话」的，再核对一次
+            checked = rec.get("greetChecked") and (rec.get("inboundAt") or rec.get("silentChecked"))
+            if not grade or rec.get("greetingAt") or checked or rec.get("greetTries", 0) >= 3 \
                     or rec.get("hidden") or now - last > TRACK_DAYS * DAY:
                 continue
             out.append((rec.get("greetTries", 0), grade != "C", -last, chat))
         return [chat for *_, chat in sorted(out)[:GREETING_BATCH]]
+
+    def _spoke_before(self, account, chat, rec):
+        """网页版的记录可能不全：本机以前记过客户说过话的，不当作「从没说过话」。"""
+        if rec.get("replyAt") or (self.inquiry.get(account, chat) or {}).get("type") in ("inquiry", "old"):
+            return True
+        doc = self.memory.get(account, chat) or {}
+        return any(isinstance(f, dict) and f.get("value") and f.get("source") == "customer"
+                   for f in (doc.get("facts") or {}).values())
 
     def greeting(self, req):
         if not isinstance(req, dict) or set(req) != {"account", "items"} or not isinstance(req["items"], list) \
                 or not 1 <= len(req["items"]) <= GREETING_BATCH:
             raise Problem("请求格式错误。")
         for x in req["items"]:
-            if not isinstance(x, dict) or not {"chat", "state"} <= set(x) <= {"chat", "state", *GREETING_TIMES} \
+            if not isinstance(x, dict) or not {"chat", "state"} <= set(x) <= {"chat", "state", "silent", *GREETING_TIMES} \
+                    or not isinstance(x.get("silent", False), bool) \
                     or not isinstance(x["chat"], str) or x["state"] not in ("found", "none", "retry"):
                 raise Problem("请求格式错误。")
         now = self.clock()
@@ -387,9 +405,14 @@ class Book:
                     rec["greetTries"] = rec.get("greetTries", 0) + 1
                     continue
                 rec["greetChecked"] = now
+                if "silent" in x:          # 旧插件（1.24.2）不带这一项：等插件重新加载后再核对
+                    rec["silentChecked"] = True
+                if x["state"] == "none" and x.get("silent") and not rec.get("inboundAt") \
+                        and not self._spoke_before(account["id"], x["chat"], rec):
+                    rec["silentAt"] = now
                 rec.pop("greetTries", None)
                 done += 1
-                silent += _ungraded_reason(rec, 0) == WAITING_FOR_GREETING_REPLY
+                silent += _ungraded_reason(rec, 0) in (WAITING_FOR_GREETING_REPLY, NEVER_SPOKE)
             self._save()
             left = len(self._greeting_picks(now))
         return {"ok": True, "done": done, "silent": silent, "retry": len(req["items"]) - done, "more": left > 0}

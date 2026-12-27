@@ -277,7 +277,10 @@ async function crmPage(req) {
           }
           evidence = read();
         }
-        return {chat:id, state, ...evidence};
+        // 翻到了聊天开头，有我方发的消息，却没有一条客户消息：客户从没说过话
+        const silent = state === 'none' && chat.msgs?.msgLoadState?.noEarlierMsgs === true && !evidence.inboundAt &&
+          chat.msgs.getModelsArray().some(m => activity(m) && mine(m) === true);
+        return {chat:id, state, ...(state === 'none' ? {silent} : {}), ...evidence};
       };
       await Promise.all([0, 1].map(async () => {
         while (next < queue.length && Date.now() < deadline) {
