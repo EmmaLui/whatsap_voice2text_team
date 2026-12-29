@@ -206,7 +206,7 @@
     head.append(make('strong', 'ellipsis', title),
       CRM.ui.button('', close, 'icon-btn', {icon:'x', aria:'关闭', title:'关闭（Esc）'}));
     const holder = make('div', 'avatar-preview-img');
-    const note = make('p', 'avatar-preview-note muted', '头像来自 WhatsApp 网页版，只缓存在这台 Mac 上，不交给 AI 或任何第三方。');
+    const note = make('p', 'avatar-preview-note muted', '头像来自 WhatsApp 网页版，只缓存在这台电脑上，不交给 AI 或任何第三方。');
     const tools = make('div', 'avatar-preview-tools');
     tools.append(CRM.ui.button('重新读取', () => refresh(row.id), 'btn btn-sm', {icon:'refresh',
       title:'客户换了头像时用：去 WhatsApp 网页版重新读一次'}));

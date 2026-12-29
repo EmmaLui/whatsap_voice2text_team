@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import hashlib
+import hmac
 import io
 import json
 import subprocess
@@ -60,6 +61,19 @@ CJK = re.compile(r"[\u4e00-\u9fff]")
 CONTEXT_MAX, CONTEXT_EACH, CONTEXT_TOTAL = 8, 600, 5000
 
 
+def regrade_token(path=None):
+    """本机重评工具的钥匙：只有这台 Mac 上你自己的账户能读。"""
+    path = path or edition.DATA / "regrade.token"
+    try:
+        return path.read_text().strip()
+    except FileNotFoundError:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_hex(24))
+        return path.read_text().strip()
+
+
 def check_context(items):
     if not isinstance(items, list) or len(items) > CONTEXT_MAX:
         raise ValueError("context")
@@ -76,6 +90,9 @@ def check_context(items):
     return tuple(out)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("v2t")
+
+
+UNSURE = -0.8
 
 
 def recognize(model, data):
@@ -101,8 +118,13 @@ def recognize(model, data):
             audio, language=code, beam_size=5, vad_filter=True,
             condition_on_previous_text=False, hotwords=hints,
         )
+        segments = list(segments)
         text = " ".join(segment.text.strip() for segment in segments).strip()
-        return dict(lang=info.language, text=text, zh="", seconds=round(info.duration, 1))
+        out = dict(lang=info.language, text=text, zh="", seconds=round(info.duration, 1))
+        sure = [s.avg_logprob for s in segments if isinstance(getattr(s, "avg_logprob", None), (int, float))]
+        if sure and sum(sure) / len(sure) < UNSURE:
+            out["unsure"] = True             # 识别把握低：里面的数字、否定词要向客户核实
+        return out
 
     result = transcribe(language, HOTWORDS if language == "en" and len(audio) >= 5 * 16000 else None)
     # 有把握的英语等照原样用；拿不准、而且第一遍里有斯语词时，才在本机按斯语再听一遍（不上传、不多花钱）
@@ -195,6 +217,31 @@ class Jobs:
             self.pool.submit(self._process, jid, data, original)
             return self._public(entry)
 
+    def listen(self, data, done):
+        """历史语音补转：只在本机识别，不翻译。和聊天页共用同一个队列；同一段音频识别过就直接用。
+        done(结果, 出错原因) 在识别完成后调用一次。返回 None 表示队列满了。"""
+        key = hashlib.sha256(data).digest()
+        with self.lock:
+            self._expire()
+            entry = self.entries.get(self.by_hash.get(key))
+            result = (entry or {}).get("result")
+            ready = bool(result and result.get("text")) or bool(entry and entry["status"] == "done")
+            if entry and entry["status"] in ("queued", "working") and not ready:
+                entry.setdefault("waiters", []).append(done)
+                return self._public(entry)
+            if not ready:
+                if sum(e["status"] not in ("done", "error") and not isinstance(e["key"], tuple) for e in self.entries.values()) >= 6:
+                    return None
+                jid = secrets.token_hex(16)
+                entry = dict(id=jid, key=key, status="queued", updated=time.monotonic(), quiet=True, waiters=[done])
+                self.entries[jid] = entry
+                self.by_hash[key] = jid
+                self.pool.submit(self._process, jid, data, None)
+                return self._public(entry)
+            out = dict(self._public(entry), status="done")
+        done(result, "")
+        return out
+
     def _text_pool(self, mode):
         return self.inbox_pool if mode == "incoming" else self.gpt_pool
 
@@ -268,9 +315,17 @@ class Jobs:
 
     def _update(self, jid, status, **fields):
         with self.finished:
-            self.entries[jid].update(status=status, updated=time.monotonic(), **fields)
+            entry = self.entries[jid]
+            entry.update(status=status, updated=time.monotonic(), **fields)
+            # 识别出文字（翻译还没做完也行）或者出错，就告诉等着的补转任务
+            waiters = entry.pop("waiters", []) if status in ("translating", "done", "error") else []
             if status in ("done", "error"):
                 self.finished.notify_all()
+        for done in waiters:
+            try:
+                done(entry.get("result"), entry.get("error", "") if status == "error" else "")
+            except Exception as exc:
+                log.error("保存语音转写没完成 %s", type(exc).__name__)
 
     def _process(self, jid, data, previous):
         start = time.monotonic()
@@ -281,7 +336,10 @@ class Jobs:
             result = {k: v for k, v in result.items() if k != "zhError"}
             del data
             elapsed = time.monotonic() - start
-            if result["text"] and result["lang"] != "zh":
+            if self.entries[jid].get("quiet") and result["text"] and result["lang"] != "zh":
+                # 历史补转只要原文；以后你在聊天里看到这条时再翻译
+                result = {**result, "zhError": "还没翻译"}
+            elif result["text"] and result["lang"] != "zh":
                 stage = "翻译"
                 self._update(jid, "translating", result=result)
                 try:
@@ -321,7 +379,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "forbidden"})
         if self.path == "/health":
             return self._json(200, {"ok": True, "model": ASR_NAME, "voice": self._voice(),
-                                    "translator": "Google", "optional": edition.AI, "version": "1.24.3",
+                                    "translator": "Google", "optional": edition.AI, "version": "1.26.1",
                                     "app": edition.NAME})
         gpt = self.server.chatgpt
         if self.path == "/settings":
@@ -355,12 +413,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._album_get()
         if self.path == "/crm/data":
             return self._json(200, self.server.book.view(self._can_score()))
+        if self.path == "/crm/voice":
+            return self._json(200, self.server.book.voices.problems())
         if self.path == "/crm/ad-spend":
             # 广告花费：只读本机 ad-spend.json
             return self._json(200, self.server.book.ad_spend())
         if self.path == "/crm/wb":
             # 个人销售工作台：承诺、报价（对客字段）、意向、激活、今日复盘。只读本机，不调用 ChatGPT
             return self._json(200, self.server.book.wb_data())
+        match = re.fullmatch(r"/crm/voice\?chat=(\d{5,24})%40(c\.us|lid)", self.path)
+        if match:
+            return self._json(200, self.server.book.voices.detail(match.group(1) + "@" + match.group(2)))
         match = re.fullmatch(r"/crm/card\?chat=(\d{5,24})%40(c\.us|lid)&account=([a-f0-9]{16})", self.path)
         if match:
             # 聊天侧栏：只给当前这一位客户的对客资料
@@ -420,8 +483,10 @@ class Handler(BaseHTTPRequestHandler):
         board = self.path.startswith("/crm/")
         if board and not EXTENSION.fullmatch(self.headers.get("Origin", "")):
             return self._json(403, {"error": "请从 WhatsApp 插件打开客户看板。"})
-        limit = (MAX_BYTES if audio else albums.MAX_IMAGE if upload else
-                 MAX_SYNC if self.path in ("/crm/sync", "/crm/memory/feed", "/crm/inquiry/feed", "/crm/avatars", "/crm/ad-spend", "/crm/courtesy")
+        limit = (MAX_BYTES if audio else 24 * 1024 * 1024 if self.path == "/crm/voice/audio" else
+                 8 * 1024 * 1024 if self.path == "/crm/voice/scan" else albums.MAX_IMAGE if upload else
+                 MAX_SYNC if self.path in ("/crm/sync", "/crm/memory/feed", "/crm/inquiry/feed", "/crm/avatars", "/crm/ad-spend", "/crm/courtesy", "/crm/regrade/feed", "/crm/voice/lead")
+                 or self.path == "/regrade/op"
                  else 128000)
         if not 0 <= size <= limit or ((audio or upload) and not size):
             return self._json(400, {"error": "数据大小无效"})
@@ -432,6 +497,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._album_post(data, upload)
         if board:
             return self._crm_post(data)
+        if self.path == "/regrade/op":
+            return self._regrade_post(data)
         gpt = self.server.chatgpt
         try:
             if audio and not self._voice():
@@ -530,6 +597,46 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return False
 
+    def _regrade_post(self, data):
+        """本机重评工具（tools/regrade.py）用：网页和插件都拿不到这把本机钥匙。"""
+        if self.headers.get("Origin") or not hmac.compare_digest(self.headers.get("X-Regrade", ""), regrade_token()):
+            return self._json(403, {"error": "forbidden"})
+        try:
+            req = json.loads(data)
+            result = self.server.book.regrade.op(req)
+            log.info("重评：%s", req.get("op"))
+            return self._json(200, result)
+        except Problem as exc:
+            return self._json(400, {"error": str(exc)})
+        except (ValueError, TypeError, KeyError) as exc:
+            log.warning("重评请求格式错误：%s", type(exc).__name__)
+            return self._json(400, {"error": "请求格式错误。"})
+
+    def _voice_post(self, req):
+        """客户语音补转、补学、重评（voices.py）。音频只在本机识别，不保存、不上传。"""
+        voices, gpt = self.server.book.voices, self.server.chatgpt
+        pid = self._active_profile()
+        complete = (lambda t, ins: gpt._complete(t, pid, ins)[0]) if pid else None
+        name = self.path.rsplit("/", 1)[1]
+        if name == "next":
+            return self._json(200, voices.next(req, complete, self._voice()))
+        if name == "texts":
+            return self._json(200, voices.texts(req))
+        if name == "scan":
+            return self._json(200, voices.scanned(req))
+        if name == "audio":
+            if not self._voice():
+                return self._json(503, {"error": "本机服务没有语音识别组件。"})
+            job = voices.audio(req, self.server.jobs.listen)
+            return self._json(202, job) if job else self._json(429, {"error": "语音识别正忙，稍后再试。"})
+        if name == "lead":
+            return self._json(200, voices.lead(req, complete))
+        if name == "op":
+            result = voices.op(req)
+            log.info("客户语音：%s", req.get("op"))
+            return self._json(200, result)
+        return self._json(404, {"error": "not found"})
+
     def _crm_post(self, data):
         book = self.server.book
         try:
@@ -603,6 +710,10 @@ class Handler(BaseHTTPRequestHandler):
                 gpt = self.server.chatgpt
                 book.courtesy(req, lambda t, ins: gpt._complete(t, pid, ins)[0])
                 return self._json(202, {"ok": True})
+            if self.path.startswith("/crm/voice/"):
+                return self._voice_post(req)
+            if self.path == "/crm/regrade/feed":
+                return self._json(200, book.regrade.feed(req))
             if self.path != "/crm/memory/feed":
                 return self._json(404, {"error": "not found"})
             pid = self._active_profile()

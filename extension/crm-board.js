@@ -969,7 +969,7 @@
       change, toggleStar, markHandled, rescore, openChat, close:() => select(null),
       next:() => step(1), prev:() => step(-1), toast,
       position:state.order.indexOf(row.id), total:state.order.length,
-      mem:memFor(row), memEdit, initOne, reloadMemory:r => { memo.delete(r.id); renderDetail(Date.now(), true); },
+      mem:memFor(row), voice:voiceFor(row), voiceOp, memEdit, initOne, reloadMemory:r => { memo.delete(r.id); renderDetail(Date.now(), true); },
       refresh:() => renderDetail(Date.now(), true), memoryEnabled:!!state.data.settings?.scoring,
       inqEdit, today:state.data.inquiry?.today || '',
       wbSections:r => CRM.wbViews.detailSections(r, wbCtx(now)),
@@ -1250,6 +1250,39 @@
       .finally(() => { m.loading = false; if (state.selected === row.id) renderDetail(Date.now()); });
     return m;
   }
+  // 客户语音明细：同样按需读本机
+  const heard = new Map();
+  function voiceFor(row) {
+    if (!row.voice?.found) return null;
+    const key = JSON.stringify([row.voice, row.change?.at || 0]);
+    let v = heard.get(row.id);
+    if (v && (v.key === key || v.loading)) return v;
+    v = {key, data:v?.data || null, loading:true, error:''};
+    heard.set(row.id, v);
+    if (heard.size > 40) heard.delete(heard.keys().next().value);
+    api('/crm/voice?chat=' + encodeURIComponent(row.id))
+      .then(data => { v.data = data; }, err => { v.error = err.message; })
+      .finally(() => { v.loading = false; if (state.selected === row.id) renderDetail(Date.now()); });
+    return v;
+  }
+  async function voiceOp(body, done) {
+    try {
+      await api('/crm/voice/op', body);
+      heard.clear();
+      if (done) toast(done);
+      await load();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+  async function toggleProblems() {
+    const mp = state.memPanel;
+    if (mp.problems) mp.problems = null;
+    else {
+      try { mp.problems = (await api('/crm/voice')).items; } catch (err) { toast(err.message, 'error'); }
+    }
+    renderTop(Date.now());
+  }
   async function memEdit(row, payload, done) {
     try {
       const data = await api('/crm/memory/edit', {chat:row.id, ...payload});
@@ -1379,6 +1412,7 @@
     ui.memPanel.hidden = !mp.open || !state.data;
     if (ui.memPanel.hidden) return;
     CRM.memory.renderMemoryPanel(ui.memPanel, {
+      voice:state.data.voice, voiceOp, voiceProblems:mp.problems, toggleProblems,
       memory:state.data.memory || {}, chatgpt:!!state.data.chatgpt, scope:mp.scope,
       estimateResult:mp.estimate, estimateLoading:mp.loading, estimateError:mp.error,
       close:() => { mp.open = false; renderTop(Date.now()); }, estimate, start:startJob, toast,

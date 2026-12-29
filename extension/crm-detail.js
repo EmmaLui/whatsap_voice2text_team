@@ -76,6 +76,11 @@
     return box;
   }
 
+  function staleNote() {
+    const n = make('div', 'note-line tone-warn');
+    n.append(icon('alert', 14), make('span', '', '待更新：有新转好的客户语音还没算进来，这条建议是之前的。'));
+    return n;
+  }
   // —— 下一步该做什么 ——
   function nextBlock(row, ctx) {
     const step = M.nextStep(row, ctx.now, ctx.intervals);
@@ -98,7 +103,9 @@
       const copy = button('复制', () => U.copyText(question, copy), 'btn btn-ghost btn-xs', {icon:'copy', iconSize:14,
         title:'复制到剪贴板，到聊天里自己粘贴发送（看板不会替你发）'});
       qh.append(copy);
-      q.append(qh, make('p', 'd-question-text', question));
+      q.append(qh);
+      if (row.voice?.stale) q.append(staleNote());
+      q.append(make('p', 'd-question-text', question));
       box.append(q);
     }
     const actions = make('div', 'd-actions');
@@ -148,16 +155,130 @@
       err.append(icon('alert', 14), make('span', '', '打分失败：' + (row.error || '原因未知') + '。稍后会自动重试，也可以点「重新打分」。'));
       box.append(err);
     }
-    if (ai.at) {
+    if (row.review) {
+      const warn = make('div', 'note-line tone-warn');
+      warn.append(icon('alert', 14), make('span', '', '待核实，等级还没按新规则重评：' + row.review));
+      box.append(warn);
+    }
+    if (ai.at || ai.lead) {
       const dl = make('dl', 'kv-list');
       dl.append(kv('AI 等级', ai.grade ? ai.grade + ' 类' + (row.manual && row.manual !== ai.grade ? '（你改成了 ' + row.manual + ' 类）' : '') : '—'));
       dl.append(kv('阶段', ai.stage || '未识别'));
-      if (ai.reason) dl.append(kv('判断理由', ai.reason));
-      dl.append(kv('分析时间', M.stamp(ai.at, ctx.now)));
+      if (ai.reason) dl.append(kv('评级依据', ai.reason));
+      const lead = ai.lead;
+      leadRows(dl, row);
+      dl.append(kv('分析时间', M.stamp(lead?.at || ai.at, ctx.now)));
       box.append(dl);
     } else if (row.scoring !== 'error') {
       box.append(make('p', 'muted', row.scoring ? '' : '还没分析过。客户发来新消息、并且开着 AI 打分时会自动分析；也可以点下面的「重新打分」。'));
     }
+    return box;
+  }
+
+  const leadRows = (dl, row) => {
+    const lead = row.ai?.lead;
+    if (lead?.outcome === 'nontarget') dl.append(kv('客户类型', '非目标客户，不计入 A/B/C'));
+    if (!lead?.scores) return;
+    if (row.priority) dl.append(kv('优先级', 'B 类优先跟进'));
+    dl.append(kv('实力判断', lead.capacity || '资金未知'));
+    dl.append(kv('距离定金的障碍', lead.blockers?.length ? lead.blockers.join('；') : '没有记录'));
+    if (lead.askZh) dl.append(kv('下一步该问什么', lead.askZh));
+    dl.append(kv('五项分数', '共 ' + lead.total + ' 分：' + [['capacity', '实力', 30], ['intent', '意愿', 25], ['timing', '时间', 20],
+      ['need', '需求', 15], ['authority', '决策权', 10]].map(([k, label, max]) => label + ' ' +
+      (lead.scores[k] ? lead.scores[k] + '/' + max : '未知')).join('，')));
+    const said = (lead.evidence || []).slice(0, 5).map(e => (e.voice ? '客户语音转写' : '') + '「' + e.quote + '」').join(' ');
+    if (said) dl.append(kv('客户原话', said));
+    if (lead.dnc) dl.append(kv('勿扰', '客户要求不要再联系'));
+  };
+  // —— 分级依据：为什么是这个等级；语音补学后等级为什么变（或没变）——
+  const KIND = {up:'升级', down:'降级', same:'维持', first:'首次分级', review:'待核实，保留原等级'};
+  function leadBlock(row, ctx) {
+    const ai = row.ai || {}, lead = ai.lead, log = row.change;
+    if (!lead && !row.review && !log) return null;
+    const box = section('分级依据', 'd-lead', row.manual ? U.pill('d-state', '你手动定的 ' + row.manual + ' 类') : null);
+    if (row.review) {
+      const warn = make('div', 'note-line tone-warn');
+      warn.append(icon('alert', 14), make('span', '', (/未完成/.test(row.review) ? '' : '待核实，先保留原等级：') + row.review));
+      box.append(warn);
+    }
+    const dl = make('dl', 'kv-list');
+    if (lead) {
+      dl.append(kv('AI 等级', ai.grade ? ai.grade + ' 类' : '未打分'));
+      if (ai.reason) dl.append(kv('评级依据', ai.reason));
+      leadRows(dl, row);
+      dl.append(kv('评级时间', M.stamp(lead.at, ctx.now)));
+    }
+    if (log) {
+      dl.append(kv('语音补学后重评', (KIND[log.kind] || '') + '：' + (log.from || '未打分') + ' → ' + (log.to || '未打分') + '，' + M.stamp(log.at, ctx.now)));
+      if (log.voices?.length) dl.append(kv('依据的语音', log.voices.slice(-3).map(t => M.stamp(t, ctx.now)).join('、') + ' 发来'));
+      if (log.why && log.why !== ai.reason) dl.append(kv('原因', log.why));
+    }
+    box.append(dl);
+    return box;
+  }
+
+  // —— 客户语音：每条转成了什么、学没学进记忆，读不到的写明原因 ——
+  const vui = {chat:'', edit:'', all:false};
+  function voiceState(v, now) {
+    if (v.state === 'gone') return ['读不到：' + (v.reason || '原因未知'), 'tone-warn'];
+    if (v.state === 'empty') return ['没有听出说话内容', ''];
+    if (v.state === 'queued') return [v.reason ? v.reason + (v.next > now ? '，' + M.stamp(v.next, now) + ' 再试' : '，等待重试') : '等待转文字', ''];
+    return [v.learned ? (v.unsure ? '已学入记忆，听写不确定' : '已学入记忆') : '已转文字，等待学习', v.unsure ? 'tone-warn' : ''];
+  }
+  function voiceBlock(row, ctx) {
+    const count = row.voice;
+    if (!count?.found) return null;
+    if (vui.chat !== row.id) Object.assign(vui, {chat:row.id, edit:'', all:false});
+    const box = section('客户语音', 'd-voice', U.pill('d-state', count.found + ' 条，学入 ' + count.learned + ' 条'));
+    const words = [['复用转写', count.reused], ['新转写', count.made], ['待处理', count.wait], ['读不到', count.failed], ['没听出内容', count.empty]]
+      .filter(([, n]) => n).map(([label, n]) => label + ' ' + n).join(' · ');
+    box.append(make('p', 'muted small', words));
+    if (count.error) {
+      const n = make('div', 'note-line tone-warn');
+      n.append(icon('alert', 14), make('span', '', '上次没做完：' + count.error + '。转好的文字都在，稍后只重试这一步。'));
+      box.append(n);
+    }
+    const data = ctx.voice?.data;
+    if (!data) {
+      box.append(make('p', 'muted small', ctx.voice?.error ? '读不到明细：' + ctx.voice.error : '正在读取…'));
+      return box;
+    }
+    const list = make('ul', 'mem-items');
+    const shown = vui.all ? data.voices : data.voices.slice(0, 5);
+    for (const v of shown) {
+      const li = make('li', 'mem-item d-voice-item');
+      const [text, tone] = voiceState(v, ctx.now);
+      li.append(make('span', 'src', M.stamp(v.t, ctx.now) + (v.sec ? ' · ' + v.sec + ' 秒' : '')), make('span', 'small ' + (tone || 'muted'), text));
+      if (vui.edit === v.id) {
+        const input = make('textarea', 'mem-input');
+        input.rows = 3;
+        input.value = v.text;
+        li.append(input, button('保存', async () => {
+          if (!input.value.trim()) return ctx.toast('请填写更正后的文字。', 'error');
+          vui.edit = '';
+          await ctx.voiceOp({op:'fix', chat:row.id, id:v.id, text:input.value.trim()}, '已更正，会按新文字重新学习');
+        }, 'btn btn-xs btn-primary'), button('取消', () => { vui.edit = ''; ctx.refresh(); }, 'btn btn-xs btn-ghost'));
+      } else {
+        if (v.text) li.append(make('p', 'mem-item-text', v.text));
+        if (v.fixes?.length) {
+          const did = v.fixes.filter(f => f.applied), guess = v.fixes.filter(f => !f.applied);
+          const say = list => list.map(f => '「' + f.from + '」→「' + f.to + '」').join('，');
+          if (did.length) li.append(make('p', 'mem-item-text muted small', 'AI 结合上文纠正：' + say(did)), make('p', 'mem-item-text muted small', '原始转写：' + v.raw));
+          if (guess.length) li.append(make('p', 'mem-item-text tone-warn small', '可能听错，没有改：' + say(guess)));
+          if (did.length) li.append(button('改回原文', () => ctx.voiceOp({op:'fix', chat:row.id, id:v.id, text:v.raw}, '已改回原文，会重新学习'), 'btn btn-xs btn-ghost'));
+        }
+        if (v.unsure && v.text) li.append(button('核对无误', () => ctx.voiceOp({op:'fix', chat:row.id, id:v.id, text:v.text}, '已确认，会按这段文字重新学习'), 'btn btn-xs btn-ghost'));
+        li.append(button('', () => { vui.edit = v.id; ctx.refresh(); }, 'icon-btn mem-tool', {icon:'edit', iconSize:14,
+          aria:'更正这条转写', title:'听错了就改成你听到的内容，客户记忆会按更正后的重新整理'}));
+      }
+      list.append(li);
+    }
+    box.append(list);
+    if (data.voices.length > 5) box.append(button(vui.all ? '收起' : '查看全部 ' + data.voices.length + ' 条', () => { vui.all = !vui.all; ctx.refresh(); }, 'btn btn-xs btn-ghost'));
+    if (count.failed) box.append(button('重试读不到的', () => ctx.voiceOp({op:'retry', chat:row.id}, '下次同步时重试'), 'btn btn-xs', {icon:'refresh'}));
+    const scan = data.scan;
+    if (scan && scan.reason !== 'start') box.append(make('p', 'fine muted', '这位客户的聊天没能翻到开头，更早的语音可能还没找到。'));
+    else if (scan && scan.complete !== true) box.append(make('p', 'fine muted', '已翻到网页版能读到的最早记录；手机上如果还有更早的，同步过来后会自动补查。'));
     return box;
   }
 
@@ -235,7 +356,7 @@
     const area = make('textarea', 'note-area');
     area.maxLength = 1000;
     area.rows = 4;
-    area.placeholder = '客户背景、谈到哪了、要注意什么…（只存在这台 Mac 上）';
+    area.placeholder = '客户背景、谈到哪了、要注意什么…（只存在这台电脑上）';
     const draft = ctx.drafts.get(row.id);
     area.value = draft !== undefined ? draft : row.note || '';
     const save = button('保存备注', async () => {
@@ -430,6 +551,8 @@
     // 记忆还没读到时先显示看板里已有的需求，读到后换成完整的采购需求档案
     const top = memory ? memory.memorySections(row, ctx) : [aiBlock(row, ctx)];
     if (!ctx.mem?.data) top.splice(1, 0, needBlock(row));
+    top.unshift(...[memory && leadBlock(row, ctx)].filter(Boolean));
+    top.push(...[voiceBlock(row, ctx)].filter(Boolean));
     // 1.22.0：双方约定、意向分、报价（crm-wb-views.js），放在「下一步」后面
     const wbBlocks = ctx.wbSections ? ctx.wbSections(row) : [];
     box.append(bar, identityBlock(row, ctx), nextBlock(row, ctx), ...wbBlocks, ...top, blockerBlock(row, ctx),

@@ -355,6 +355,82 @@ async function crmPage(req) {
           unreadable:sorted.filter(m => m.type === 'ciphertext' && stamp(m) >= floor).length}};
     }
 
+    // 客户语音补查：一直往前翻到网页版能读到的开头（或上次查到的地方），列出客户发来的每一条语音，
+    // 连同前后几条文字（理解问答用）。不限条数、不限年份；时间不够就先交这些，下次接着翻。不打开聊天、不标已读、不播放。
+    if (req.op === 'voices') {
+      const chat = find(req.chat);
+      if (!chat) return {state:'missing'};
+      const since = Math.max(0, Number(req.since) || 0);
+      const deadline = Date.now() + Math.max(3000, Math.min(45000, Number(req.ms) || 25000));
+      const loader = mod('WAWebChatLoadMessages');
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const msgs = () => (chat.msgs?.getModelsArray?.() || []).filter(m => stamp(m) > 0);
+      const earliest = () => msgs().reduce((min, m) => Math.min(min, stamp(m)), Infinity);
+      if (!msgs().length) await fetchLast(chat);
+      let reason = '', stalls = 0;
+      while (!reason) {
+        const load = chat.msgs?.msgLoadState;
+        if (since && msgs().length && earliest() <= since) reason = 'since';
+        else if (load?.noEarlierMsgs) reason = 'start';
+        else if (!loader?.loadEarlierMsgs) reason = 'unsupported';
+        else if (Date.now() > deadline) reason = 'time';
+        if (reason) break;
+        if (load?.isLoadingEarlierMsgs) { await sleep(300); continue; }
+        const count = msgs().length;
+        try { await limit(loader.loadEarlierMsgs({chat}), 8000); }
+        catch (err) { reason = err?.message === 'timeout' ? 'time' : 'error'; break; }
+        if (msgs().length === count) {
+          if (++stalls >= 3) reason = chat.msgs?.msgLoadState?.noEarlierMsgs ? 'start' : 'stalled';
+          else await sleep(600);
+        } else {
+          stalls = 0;
+          await sleep(150);
+        }
+      }
+      const sorted = msgs().filter(activity).sort((a, b) => stamp(a) - stamp(b));
+      const {auto} = autoOf(sorted);
+      const usable = sorted.filter(m => readable(m) && msgId(m) && !auto.has(m));
+      const voices = [], near = new Set();
+      usable.forEach((m, i) => {
+        if (mine(m) !== false || !['ptt', 'audio'].includes(m.type) || (since && stamp(m) < since)) return;
+        voices.push({id:String(msgId(m)), key:String(m.id?._serialized || ''), t:stamp(m), sec:Math.round(Number(m.duration) || 0),
+          once:m.isViewOnce === true || m.isViewOnceV2 === true});
+        for (let k = Math.max(0, i - 6); k <= Math.min(usable.length - 1, i + 3); k++) near.add(k);
+      });
+      const low = earliest(), eoh = chat.endOfHistoryTransferType;
+      return {state:'ok', me:selfId(), reason, complete:reason !== 'start' ? null : eoh === 1 ? true : (eoh === 0 || eoh === 2) ? false : null,
+        earliest:Number.isFinite(low) ? low : 0, voices, lines:[...near].sort((a, b) => a - b).map(k => line(usable[k]))};
+    }
+
+    // 取一条客户语音的音频（聊天不用在屏幕上）。读法和聊天页共用 inject.js，音频只交给这台电脑的语音识别。
+    if (req.op === 'audio') {
+      const chat = find(req.chat);
+      const fail = reason => ({state:'ok', me:selfId(), reason});
+      const read = window[Symbol.for('yuanqi.v2t.audio')];
+      if (typeof read !== 'function') return fail('reload');
+      if (!chat) return fail('message');
+      // 必须就是这个聊天里、这个编号、客户发来的那一条
+      const same = m => !!m && msgId(m) === req.id && mine(m) === false && ['ptt', 'audio'].includes(m.type) &&
+        (!m.id?.remote || aliases(chat).includes(serial(m.id.remote)) || serial(m.id.remote) === serial(chat.id));
+      let msg = (chat.msgs?.getModelsArray?.() || []).find(same);
+      if (!msg && /^false_/.test(req.key || '')) {
+        msg = Msg?.get?.(req.key);
+        if (!same(msg) && typeof Msg?.getMessagesById === 'function') {
+          try { msg = (await limit(Msg.getMessagesById([req.key]), 6000))?.messages?.find(same); } catch { msg = null; }
+        }
+      }
+      if (!same(msg)) return fail('message');
+      if (window.navigator?.onLine === false) return fail('offline');
+      let got;
+      try { got = await limit(read(msg), 40000); } catch { return fail('download'); }
+      if (!got?.buf) return fail(got?.reason || 'media');
+      if (got.buf.byteLength > 16 * 1024 * 1024) return fail('large');
+      const bytes = new Uint8Array(got.buf);
+      let text = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      return {state:'ok', me:selfId(), b64:btoa(text)};
+    }
+
     if (req.op === 'messages') {
       const chat = find(req.chat);
       if (!chat) return {state:'missing'};

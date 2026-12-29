@@ -19,12 +19,15 @@ import threading
 import time
 
 if __package__:
-    from . import edition, inquiry, memory, workbench
+    from . import edition, grading, inquiry, memory, regrade, voices, workbench
     from .chatgpt import Problem
 else:
     import edition
+    import grading
     import inquiry
     import memory
+    import regrade
+    import voices
     import workbench
     from chatgpt import Problem
 
@@ -104,11 +107,18 @@ def _ungraded_reason(rec, basis):
     return ""
 
 
-def _board_ai(rec):
-    """统一处理旧版评级和同步途中返回的分析，手动等级仍由使用方优先取用。"""
-    ai = rec.get("ai") or {}
-    reason = _ungraded_reason(rec, ai.get("basis"))
-    return dict(ai, grade="", reason=reason) if reason else ai
+def _board_ai(rec, now=None):
+    """有效的自动等级：先看未分级条件，再用 lead-grade-v2 的结果，都没有才用旧等级。手动等级由使用方优先取用。"""
+    ai, lead = rec.get("ai") or {}, None if rec.get("grade") else rec.get("lead")
+    if lead:
+        reason = _ungraded_reason(rec, lead.get("basis"))
+        lead = grading.current(lead, now or int(time.time() * 1000))
+        ai = dict(ai, grade=lead.get("grade", ""), reason=lead.get("reason", ""), question=lead.get("ask", ""), lead=grading.light(lead))
+    else:
+        reason = _ungraded_reason(rec, ai.get("basis"))
+    if reason:
+        return {k: v for k, v in dict(ai, grade="", reason=reason, question="").items() if k != "lead"}
+    return ai
 
 
 def _coverage(value):
@@ -168,7 +178,47 @@ class Book:
         self.briefs = {}
         # 个人销售工作台：承诺、意向、报价、激活（同一个 SQLite 文件里的 wb_* 表）
         self.bench = workbench.Bench(self.memory, here=here)
+        self.regrade = regrade.Regrade(self)
+        self.voices = voices.Voices(self)      # 客户语音补转、补学、重评
         self._recover()
+
+    # —— 分级 v2 用的几个判断 ——
+    def manual(self, chat):
+        """手动定级，或确认是同一个人的别名（LID / 电话号）有手动等级。拿不准不猜，只认本机核实过的别名。"""
+        chats, account = self.data["chats"], self.account
+        rec = chats.get(chat) or {}
+        if rec.get("grade"):
+            return True
+        manual = {c for c, r in chats.items() if r.get("grade")}
+        if not manual:
+            return False
+        same = lambda c: set((self.inquiry.get(account["id"], c) or {}).get("aliases") or []) if account else set()
+        mine = same(chat)
+        return bool(mine & manual) or any((rec.get("phone") and rec["phone"] == chats[m].get("phone")) or same(m) & (mine | {chat})
+                                          for m in manual)
+
+    def ungraded(self, rec):
+        reason = _ungraded_reason(rec, 0)
+        return reason if reason in (WAITING_FOR_GREETING_REPLY, NEVER_SPOKE) else ""
+
+    def board_ai(self, rec):
+        return _board_ai(rec, self.clock())
+
+    def coverage(self, value):
+        return _coverage(value)
+
+    def shared_prefill(self, account):
+        return inquiry.templates(self.inquiry.all(account))
+
+    def dnd(self, account, chat, rec):
+        return bool(rec.get("dnd") or (self.bench.store.get("wb_revive", account, "revive:" + chat) or {}).get("dnd"))
+
+    def note_greeting(self, rec, coverage, lines, now):
+        _record_greeting(rec, coverage, now)
+        # 部分窗口可能只读到客户回信，没读到更早的接待。正文的方向也能核实来信。
+        incoming = max((line["t"] for line in lines if line["role"] == "customer"), default=0)
+        if rec.get("inboundAt", 0) < incoming <= now + HOUR:
+            rec["inboundAt"] = incoming
 
     # —— 存取 ——
     def _read(self):
@@ -279,6 +329,9 @@ class Book:
                 if item["last"]:
                     rec["first"] = min(rec.get("first") or item["last"], item["last"])
             # 超过 90 天的单聊只报编号和最后一条的时间：用来核实老客户最近确实没有新消息（沉睡激活用）
+            # 很久没联系、看板里也没有的单聊：不知道是不是客户，不读，只记个数
+            self.data["olderOut"] = sum(isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) and p[0] not in chats
+                                        for p in req.get("older") or [])
             for pair in req.get("older") or []:
                 if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str) and pair[0] in chats:
                     rec = chats[pair[0]]
@@ -301,9 +354,11 @@ class Book:
                 self.issued[pick["chat"]] = now
             asks = self._courtesy_picks(unsure, now) if can_score and self.settings["scoring"] else []
             greet = self._greeting_picks(now) if account else []
+            evidence = self.regrade.picks(now) if account else []
             inquire = self._inquire_picks(now)
             for pick in inquire:
                 self.inq_issued[pick["chat"]] = now
+            voice = bool(account) and self.voices.has_work(can_score)
             self._save()
             chats_copy = {k: dict(v) for k, v in self.data["chats"].items()}
         if account:
@@ -316,7 +371,7 @@ class Book:
             except Exception as exc:                     # 记账失败不影响同步本身
                 import logging
                 logging.getLogger("whatsapp-voice2text").warning("工作台记账没完成：%s", type(exc).__name__)
-        return {"ok": True, "analyze": picks, "inquire": inquire, "courtesy": asks, "greeting": greet, "count": len(incoming), "skipped": skipped}
+        return {"ok": True, "analyze": picks, "inquire": inquire, "courtesy": asks, "greeting": greet, "evidence": evidence, "voice": voice, "count": len(incoming), "skipped": skipped}
 
     def _pick(self, now):
         """挑出客户有新消息、需要更新记忆的聊天。初始化任务进行中时不挑，免得同时读 WhatsApp。"""
@@ -344,10 +399,13 @@ class Book:
             mark = max(cov.get("to", 0) if mem else ai.get("basis", 0), rec.get("memChecked", 0))
             updated = max((mem or {}).get("updated", 0), ai.get("at", 0), rec.get("memAt", 0))
             want = rec.get("want") is True
+            # 上次没评成的（额度、格式、超时），隔一小时再试，最多 3 次
+            pend = rec.get("leadPending") or {}
+            retry = 0 < pend.get("n", 0) < 3 and now - pend["at"] >= RETRY_GAP and not self.manual(chat)
             if not want:
-                if now - latest > SCORE_DAYS * DAY:
+                if now - latest > SCORE_DAYS * DAY and not retry:
                     continue
-                if (mem or ai or rec.get("memChecked")) and (latest <= mark or now - updated < gap):
+                if (mem or ai or rec.get("memChecked")) and (latest <= mark or now - updated < gap) and not retry:
                     continue
                 # 还在连续发短消息：等安静一会儿，一起分析
                 if now - max(latest, rec.get("last", 0)) < quiet:
@@ -355,6 +413,8 @@ class Book:
                 if now - rec.get("failed", 0) < RETRY_GAP:
                     continue
             since = cov.get("to", 0) if mem and not mem.get("legacy") else 0
+            if retry or not (rec.get("lead") or self.manual(chat)):
+                since = 0            # 还没按新规则评过：要看最近的整段聊天，不能只看新消息
             pool.append((not want, not out > mark, -latest, chat, since))
         return [{"chat": chat, "since": since} for *_, chat, since in sorted(pool)[:PER_SYNC]]
 
@@ -364,7 +424,7 @@ class Book:
         out = []
         for chat, rec in self.data["chats"].items():
             last = max(rec.get("lastIn", 0), rec.get("lastOut", 0), rec.get("last", 0))
-            grade = (rec.get("ai") or {}).get("grade")
+            grade = (rec.get("lead") or rec.get("ai") or {}).get("grade", "") or (rec.get("ai") or {}).get("at") and "-"
             # 1.24.2 核对过、但当时没留意「客户从没说过话」的，再核对一次
             checked = rec.get("greetChecked") and (rec.get("inboundAt") or rec.get("silentChecked"))
             if not grade or rec.get("greetingAt") or checked or rec.get("greetTries", 0) >= 3 \
@@ -522,11 +582,7 @@ class Book:
                     raise Problem("这个聊天现在不需要分析。")
             else:
                 self._job_fed(account["id"], chat)
-            _record_greeting(rec, req["coverage"], now)
-            # 部分窗口可能只读到客户回信，没读到更早的接待。正文的方向也能核实来信。
-            incoming = max((line["t"] for line in context + lines if line["role"] == "customer"), default=0)
-            if rec.get("inboundAt", 0) < incoming <= now + HOUR:
-                rec["inboundAt"] = incoming
+            self.note_greeting(rec, req["coverage"], context + lines, now)
             rec["busy"] = now
             self._save()
         return self.pool.submit(self._digest, account["id"], chat, mode, lines, context, info, complete)
@@ -545,6 +601,7 @@ class Book:
             old = self.memory.get(account, chat)
             doc = old or (memory.from_legacy(account, chat, legacy) if legacy.get("at") else
                           memory.new_doc(account, chat))
+            lines, context = (self.voices.dress(account, chat, x) for x in (lines, context))
             if mode == "init":
                 if not lines:
                     raise Problem("网页版读不到这位客户的文字消息，原来的记忆没有改动。")
@@ -554,6 +611,10 @@ class Book:
             ids = {line["id"] for line in new}
             ctx = sorted(context + [line for line in lines if line["id"] not in ids],
                          key=lambda line: (line["t"], line["id"]))[-memory.CONTEXT:]
+            if any(x["role"] == "customer" and x["text"].startswith(memory.VOICE) for x in new):
+                fixed = self.voices.proofread(account, chat, sorted(ctx + new, key=lambda x: (x["t"], x["id"])), ids, counted, doc)
+                fixed = {x["id"]: x for x in fixed}
+                lines, new, ctx = ([fixed.get(x["id"], x) for x in part] for part in (lines, new, ctx))
             saved = None
             inq_doc = self.inquiry.get(account, chat)
             first_day = (inq_doc or {}).get("day", "") if (inq_doc or {}).get("type") in ("inquiry", "unverified") else ""
@@ -583,11 +644,63 @@ class Book:
                     if judged:
                         cur = inquiry.apply_ai(cur, judged, now)
                     self.inquiry.put(account, chat, cur)
+            self.voices.digested(account, chat, new, lines, mode)
+            self._lead_auto(account, chat, lines, bool(new), info, counted)
             self._digested(account, chat, saved, lines, mode, calls)
         except Problem as exc:
             self._undigested(account, chat, str(exc), mode, calls)
         except Exception:
             self._undigested(account, chat, edition.AI + " 暂时不可用，稍后会再试。", mode, calls)
+
+    def _lead_auto(self, account, chat, lines, new, info, complete):
+        """日常新消息的分级：记忆整理完再单独问一次。手动定级的不问；没评成就保留原来的等级，过一小时再试。"""
+        with self.lock:
+            rec = self.data["chats"].get(chat)
+            if not rec or self.manual(chat) or rec.get("noai") or rec.get("hidden") or self.ungraded(rec) \
+                    or not (new or rec.get("leadPending") or rec.get("want")):
+                return
+            snap, copy = max(rec.get("lastIn", 0), rec.get("inboundAt", 0)), dict(rec)
+            now = self.clock()
+        said = [x for x in lines if x["role"] == "customer"]
+        if not said and not (copy.get("lead") or {}).get("evidence"):
+            return
+        lead, error = self.judge(account, chat, lines, copy, info, complete)
+        if lead and lead["outcome"] == "review":
+            error, lead = lead["reason"], None
+        with self.lock:
+            rec = self.data["chats"].get(chat)
+            if not rec or self.manual(chat) or not self.account or self.account["id"] != account:
+                return                                   # 等结果时被手动定级了：丢掉，不写
+            if lead:
+                rec["lead"] = dict(lead, basis=snap, coverage=info["reason"])
+                rec.pop("leadPending", None)
+                rec.pop("leadReview", None)
+                self.voices.graded(account, chat, {x["id"] for x in lines})
+            else:
+                rec["leadPending"] = {"at": self.clock(), "n": (rec.get("leadPending") or {}).get("n", 0) + 1 if not new else 1}
+                rec["leadReview"] = {"reason": error[:120], "at": self.clock()}
+            self._save()
+
+    def judge(self, account, chat, lines, copy, info, complete, must=()):
+        """问一次 AI 并核对，返回（评级, 出错原因）。日常分级和语音补学后的重评共用。"""
+        said, now = [x for x in lines if x["role"] == "customer"], self.clock()
+        error = lead = None
+        try:
+            if not copy.get("lead") and info["reason"] == "start" and not info["unreadable"] \
+                    and grading.prefill_only(said, self.shared_prefill(account)):
+                lead = {"rule": grading.RULE, "outcome": "ungraded", "grade": "", "at": now, "reason": grading.PREFILL_ONLY,
+                        "scores": None, "evidence": []}
+            elif any(memory.INJECTION.search(x["text"]) for x in lines):
+                error = "聊天里有试图干扰分析的内容，请人工看。"
+            else:
+                body, refs = grading.build(lines, self.memory.get(account, chat), copy.get("lead"), copy, now, must)
+                raw = complete(json.dumps(body, ensure_ascii=False, separators=(",", ":")), grading.INSTRUCTIONS)
+                lead = grading.evaluate(raw, refs, now)
+        except Problem as exc:
+            error = str(exc)
+        except Exception:
+            error = edition.AI + " 暂时不可用，稍后会再试。"
+        return lead, error
 
     def _digested(self, account, chat, doc, lines, mode, calls):
         with self.lock:
@@ -1480,10 +1593,10 @@ class Book:
         if not doc and legacy.get("at"):
             doc = memory.from_legacy(account["id"] if account else "", chat, legacy)
         if doc:
-            reason = _ungraded_reason(rec, (doc.get("coverage") or {}).get("to"))
-            if reason:
-                doc = dict(doc, grade="", reason=reason)
-        return dict(info, ok=True, account=account, doc=memory.public(doc), revisions=revisions,
+            ai = self.board_ai(rec)
+            if rec.get("lead") and not rec.get("grade") or not ai.get("grade") and ai.get("reason"):
+                doc = dict(doc, grade=ai.get("grade", ""), reason=ai.get("reason", ""), question=ai.get("question", ""))
+        return dict(info, ok=True, account=account, doc=memory.public(doc, self.clock()), revisions=revisions,
                     labels={"facts": memory.FACT_LABELS, "items": memory.ITEM_LABELS, "events": memory.EVENT_LABELS},
                     fields=memory.FACTS, choices={k: list(v) for k, v in memory.NORMALIZED.items()},
                     stages=STAGES, blockers=BLOCKERS)
@@ -1517,6 +1630,8 @@ class Book:
                         raise Problem("这位客户还没有保存的记忆。")
                     doc = memory.new_doc(aid, chat)
                     self.bench.forget_ai(aid, chat)
+                    for key in ("lead", "leadReview", "leadPending"):
+                        rec.pop(key, None)
                 else:
                     base = old or (memory.from_legacy(aid, chat, legacy) if legacy.get("at") else
                                    memory.new_doc(aid, chat))
@@ -1558,6 +1673,9 @@ class Book:
                     raise Problem("等级只能是 A、B、C。")
                 if req["grade"]:
                     rec["grade"] = req["grade"]
+                    for key in ("leadPending", "leadReview", "leadLog"):
+                        rec.pop(key, None)
+                    self.regrade.drop_manual(chat)       # 手动定级马上生效：重评队列里的也撤掉
                 else:
                     rec.pop("grade", None)
             if "next" in req:
@@ -1672,7 +1790,9 @@ class Book:
             rec = dict(rec)
         hold = self.bench.holds(account["id"], now).get(chat, 0)
         mem = self.memory.get(account["id"], chat)
-        return self.bench.card(account["id"], chat, rec, mem, now, follow(rec, now, hold))
+        out = self.bench.card(account["id"], chat, rec, mem, now, follow(rec, now, hold))
+        out["voiceStale"] = self.voices.pending(account["id"], chat)
+        return out
 
     def wb_post(self, req):
         """工作台的改动：承诺、意向、报价、谈判、内部核算、激活、提醒已处理。"""
@@ -1746,6 +1866,7 @@ class Book:
             if ijob:
                 self._ijob_tidy(ijob, now)
             ijob = self._ijob_public(ijob, now)
+            voice, heard = self.voices.overview()
         for chat, rec in items:
             last = max(rec.get("lastIn", 0), rec.get("lastOut", 0), rec.get("last", 0))
             if rec.get("hidden"):
@@ -1756,14 +1877,16 @@ class Book:
             if not last or (now - last > TRACK_DAYS * DAY and not rec.get("next") and chat not in keep):
                 continue
             row = follow(rec, now, holds.get(chat, 0))
-            ai = _board_ai(rec)
+            ai = _board_ai(rec, now)
             row.update({
                 "id": chat, "name": rec.get("name", ""), "phone": rec.get("phone", ""),
                 "saved": rec.get("saved", False), "country": rec.get("country", ""),
                 "zones": rec.get("zones", []), "src": rec.get("src", ""), "unread": rec.get("unread", 0),
                 "lastIn": rec.get("lastIn", 0), "lastOut": rec.get("lastOut", 0), "last": last,
                 "first": rec.get("first", 0), "manual": rec.get("grade", ""),
-                "ai": {k: ai[k] for k in ("grade", "stage", "reason", "fields", "question", "at", "basis") if k in ai},
+                "ai": {k: ai[k] for k in ("grade", "stage", "reason", "fields", "question", "at", "basis", "lead") if k in ai},
+                "priority": bool((ai.get("lead") or {}).get("priority")),
+                "review": "" if rec.get("grade") else (rec.get("leadReview") or {}).get("reason", ""),
                 # 上次打分之后客户又发了新消息：分析可能过时了
                 "aiStale": bool(ai.get("at")) and rec.get("lastIn", 0) > (ai.get("basis") or ai.get("at", 0)),
                 "note": rec.get("note", ""),
@@ -1784,6 +1907,9 @@ class Book:
                 # 工作台：未完成的承诺数、意向分、待核对报价、勿扰
                 "wb": wb_lights.get(chat) or {},
                 "outManual": rec.get("outManual", 0),
+                # 客户语音：几条、学了几条；stale 表示有新转好的，现在的建议是旧的
+                "voice": heard.get(chat),
+                "change": None if rec.get("grade") else (rec.get("leadLog") or [None])[-1],
             })
             if row["bucket"] in ("reply", "due"):
                 metrics[row["bucket"]] += 1
@@ -1791,12 +1917,12 @@ class Book:
                 metrics["cold"] += 1
             rows.append(row)
         rank = {"A": 0, "B": 1, "C": 2, "": 3}
-        rows.sort(key=lambda r: ({"reply": 0, "due": 1, "later": 2}[r["bucket"]], rank[r["grade"]],
+        rows.sort(key=lambda r: ({"reply": 0, "due": 1, "later": 2}[r["bucket"]], rank[r["grade"]], not r["priority"],
                                  r["since"] if r["bucket"] == "reply" else r["due"]))
         return {"now": now, "synced": synced, "rows": rows, "hidden": hidden, "metrics": metrics,
                 "settings": settings, "intervals": INTERVALS, "chatgpt": can_score,
                 "stages": STAGES, "blockers": BLOCKERS, "coldDays": COLD_DAYS, "trackDays": TRACK_DAYS,
-                "inquiry": {"job": ijob, "today": inquiry.bj_day(now)},
+                "inquiry": {"job": ijob, "today": inquiry.bj_day(now)}, "voice": voice,
                 "memory": {"account": account, "job": job, "enabled": settings["scoring"],
                            "limits": {"max": memory.INIT_MAX, "days": memory.INIT_DAYS, "batch": memory.BATCH,
                                       "batches": memory.MAX_BATCHES, "auto": memory.AUTO_MAX}}}
@@ -1807,7 +1933,7 @@ def follow(rec, now, hold=0):
 
     hold：客户说过「X 日以后再联系」的那一天（工作台的联系约定）。跟进日不早于这一天，期间发过资料也不取消。
     """
-    grade = rec.get("grade") or _board_ai(rec).get("grade") or ""
+    grade = rec.get("grade") or _board_ai(rec, now).get("grade") or ""
     last_in, last_out = rec.get("lastIn", 0), rec.get("lastOut", 0)
     last = max(last_in, last_out, rec.get("last", 0))
     interval = INTERVALS.get(grade, INTERVALS["C"]) * DAY

@@ -100,6 +100,21 @@
     }));
   }
 
+  // 给 crm-page.js（客户语音补转）用：聊天不在屏幕上也能取音频。只取客户发来的，不播放、不改已读和已播放。
+  window[Symbol.for('yuanqi.v2t.audio')] = async msg => {
+    const key = msg?.id, fromMe = key?.fromMe ?? msg?.fromMe;
+    if (fromMe !== false || !['ptt', 'audio'].includes(msg.type)) return { reason: 'direction' };
+    if (msg.isViewOnce || msg.isViewOnceV2) return { reason: 'once' };
+    try {
+      const buf = await download(msg);
+      if (buf?.byteLength) return { buf };
+    } catch (err) {
+      const said = [err?.name, err?.message, err?.status].join(' ');
+      return { reason: /\b(404|410)\b|not.?found|expired|missing/i.test(said) ? 'expired' : 'download' };
+    }
+    return { reason: /MISSING/i.test(String(msg.mediaData?.mediaStage || '')) ? 'expired' : 'media' };
+  };
+
   window.addEventListener('message', async e => {
     if (e.source !== window || e.origin !== origin || e.data?.src !== 'v2t-content' ||
         !['fetch', 'direction', 'chat-region', 'msg-times'].includes(e.data.type)) return;

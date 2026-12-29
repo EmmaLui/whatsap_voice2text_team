@@ -1341,7 +1341,7 @@
     rerender();
   }
 
-  // 广告花费：手动录入或导入 CSV，只存在这台 Mac；没有花费时不算任何成本
+  // 广告花费：手动录入或导入 CSV，只存在这台电脑；没有花费时不算任何成本
   async function loadSpend(force = false) {
     const sp = st.spend;
     if (sp.loading || (sp.entries && !force)) return;
@@ -1414,7 +1414,7 @@
     const sp = st.spend;
     const body = make('div', 'sheet-body spend-body');
     body.append(make('p', 'muted small', '可选。录入 Facebook 广告后台的花费后，日报才会按「日期 × 国家」算单个新增 / 有效 / 高质量询盘成本。' +
-      '广告系列只显示花费，不算单个询盘成本（询盘没有可靠的广告系列归因）。数据只存在这台 Mac。'));
+      '广告系列只显示花费，不算单个询盘成本（询盘没有可靠的广告系列归因）。数据只存在这台电脑。'));
     if (sp.error) body.append(make('p', 'tip-warn small', sp.error));
     if (sp.loading && !sp.entries) { body.append(make('p', 'muted', '正在读取…')); return sheetFrame('广告花费', '', body, null, 'spend-sheet'); }
     const form = make('div', 'spend-form');

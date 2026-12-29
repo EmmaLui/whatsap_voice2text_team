@@ -221,7 +221,8 @@
       });
       if (states.get(id) !== job) return;
       if (typeof result?.text !== 'string') throw Error('本机服务没有返回文字');
-      if (complete(result)) save(id, result);
+      // 翻译没完成也先存下转写：客户记忆用原文，下次打开只补译文，不重新转写
+      if (result.text.trim()) save(id, result);
       finish(id, job, { phase: 'done', result });
     } catch (err) {
       const message = /failed to fetch/i.test(err.message) ? '连不上本机转文字服务' : err.message;
@@ -266,7 +267,7 @@
       if (!s || s.phase === 'away') {
         const hit = Object.hasOwn(cache, id) && cache[id];
         // 1.1.0 的完整结果没有版本字段，直接复用原文，避免重新下载和转写。
-        if ((!hit?.version || hit.version === CACHE_VERSION) && complete(hit)) {
+        if ((!hit?.version || hit.version === CACHE_VERSION) && (complete(hit) || (hit?.version && hit.text?.trim()))) {
           states.set(id, { phase: 'done', result: hit });
           render(id, row);
         } else enqueue(id);

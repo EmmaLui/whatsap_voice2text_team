@@ -5,6 +5,7 @@
 // 头像：看板要显示哪几位，这里才去读这几位的头像，缩小后存在本机服务（不交给 AI 或任何第三方）。
 // 聊天侧栏「档案」：WhatsApp 页面只能通过这里拿当前这一位客户的对客资料（/crm/card），拿之前和保存之前都核对
 // 现在打开的确实是这个单聊、这个 WhatsApp 账号。内部核算（成本、底价、毛利、内部备注）这里从不转给 WhatsApp 页面。
+// 客户语音补转：同步之后接着做，一次一件（翻记录找语音 → 取音频交本机识别 → 读聊天重评），下一次同步开始就让开。
 // 这里不发送任何消息，不标已读，不改 WhatsApp 标签。
 (() => {
   const CRM_SERVER = 'http://127.0.0.1:18765';
@@ -28,12 +29,12 @@
     if (!response.ok) throw Object.assign(Error(data.error || 'HTTP ' + response.status), {status:response.status});
     return data;
   }
-  // 截短到 800 字，不留半个表情；去掉控制字符
+  // 截短到 800 字（语音转写整条都要，最多一万二千字），不留半个表情；去掉控制字符
   function clip(text) {
-    const chars = Array.from(String(text || '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')).slice(0, 790);
+    const chars = Array.from(String(text || '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')).slice(0, /^\[语音\] /.test(text) ? 11900 : 790);
     return chars.join('').replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '').trim();
   }
-  // 语音换成插件已经转好的文字（没转过的只写「[语音]」，不会为打分去转写）
+  // 语音换成插件已经转好的文字。没转过的先写「[语音]」，本机服务会安排补转
   async function withTranscripts(lines) {
     if (!lines.some(l => l.voice?.length)) return;
     const {v2t = {}} = await chrome.storage.local.get('v2t');
@@ -80,20 +81,104 @@
   const tidy = lines => lines.filter(l => l.t > 0 && typeof l.id === 'string' && /^[\w:.@-]{1,80}$/.test(l.id))
     .map(({id, role, t, text}) => ({id, role, t, text:clip(text) || '[消息]'}));
   // 读一位客户的消息。since：只要这个时间之后的；max、days：最多读几条、最远读到几天前
-  async function readHistory(target, chat, opts) {
+  // hear：客户刚发来的语音还没转写的，先在本机转好再一起分析（最多 5 条、一分钟，来不及的稍后补学）
+  async function readHistory(target, chat, opts, hear) {
     const got = await inPage(target, {op:'history', chat, context:4, marks:MARKS, ...opts});
     if (got.state !== 'ok') return got;
     await withTranscripts([...got.lines, ...got.context]);
+    if (hear) {
+      const stop = Date.now() + 60000;
+      const bare = got.lines.filter(l => l.role === 'customer' && l.text === '[语音]' && l.voice?.length).slice(-5);
+      const {texts = {}} = bare.length ? await post('/crm/voice/texts', {account:hear.id, chat, ids:bare.map(l => l.id)}).catch(() => ({})) : {};
+      for (const l of bare) {
+        if (Date.now() > stop) break;
+        try {
+          const text = texts[l.id] || await transcribe(target, hear, {chat, id:l.id, key:l.voice[1] || '', t:l.t}, stop);
+          if (text) l.text = '[语音] ' + text;
+        } catch { break; }
+      }
+    }
     return {...got, lines:tidy(got.lines), context:tidy(got.context)};
   }
   // 日常更新：从上次分析到的那条往前多读 10 分钟（重复的本机服务会跳过），最多 120 条
   async function analyzeOne(target, item, account) {
     const opts = item.since ? {since:Math.max(0, item.since - 600000), max:120, days:90} : {since:0, max:40, days:90};
-    const got = await readHistory(target, item.chat, opts);
+    const got = await readHistory(target, item.chat, opts, account);
     if (got.state !== 'ok') return;
     await post('/crm/memory/feed', {account:account.id, chat:item.chat, mode:'auto', lines:got.lines,
       context:got.context, coverage:got.coverage});
   }
+  // —— 客户语音补转 ——
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function jobText(job, stop) {
+    while (job?.id && ['queued', 'working', 'translating'].includes(job.status) && Date.now() < stop) {
+      await sleep(1000);
+      const response = await fetch(CRM_SERVER + '/jobs/' + job.id, {headers:{'X-V2T':'1'}, cache:'no-store', redirect:'error',
+        signal:AbortSignal.timeout(10000)});
+      if (!response.ok) return '';
+      job = await response.json();
+      if (job.result?.text) break;
+    }
+    return typeof job?.result?.text === 'string' ? job.result.text.trim() : '';
+  }
+  // 取一条语音交给本机识别。文字由本机服务自己记下，这里中断了也不会丢
+  async function transcribe(target, account, item, stop) {
+    const got = await inPage(target, {op:'audio', chat:item.chat, id:item.id, key:item.key});
+    if (got.state !== 'ok' || (await accountOf(got.me))?.id !== account.id) throw Error('account');
+    const job = await post('/crm/voice/audio', {account:account.id, chat:item.chat, id:item.id, t:item.t,
+      ...(got.b64 ? {b64:got.b64} : {error:got.reason || 'media'})});
+    if (['reload', 'offline'].includes(got.reason)) throw Error('account');       // 等刷新页面或网络恢复，这一轮先停
+    return got.b64 ? jobText(job, stop) : '';
+  }
+  async function scanVoices(target, account, task) {
+    const body = {account:account.id, chat:task.chat, error:'', reason:'error', complete:null, earliest:0, voices:[], lines:[]};
+    const got = await inPage(target, {op:'voices', chat:task.chat, since:task.since || 0, ms:25000}).catch(() => ({state:'error'}));
+    if (got.state === 'ok') {
+      if ((await accountOf(got.me))?.id !== account.id) throw Error('account');
+      const {v2t = {}} = await chrome.storage.local.get('v2t');
+      Object.assign(body, {reason:got.reason, complete:got.complete, earliest:got.earliest, lines:tidy(got.lines).slice(-8000),
+        voices:got.voices.slice(-3000).map(v => {
+          // 聊天页已经转好的直接用
+          const hit = [v2t[v.id], v2t[v.key]].find(r => typeof r?.text === 'string' && r.text.trim());
+          return hit ? {...v, text:hit.text.trim(), lang:hit.lang || '', at:hit.at || 0} : v;
+        })});
+    } else {
+      body.error = got.state === 'missing' ? '网页版里找不到这个聊天' : 'WhatsApp 还在加载';
+    }
+    await post('/crm/voice/scan', body);
+  }
+  let voicing = null;
+  function voiceWork(target, account) {
+    if (voicing) return voicing;
+    voicing = (async () => {
+      const stop = Date.now() + 150000;
+      let idle = 0;
+      while (Date.now() < stop && !syncing) {
+        const {task, busy} = await post('/crm/voice/next', {account:account.id});
+        if (!task) {
+          // 本机正在学习：等它学完，接着做重评
+          if (!busy || ++idle > 30) break;
+          await sleep(4000);
+          continue;
+        }
+        idle = 0;
+        if (!CHAT.test(task.chat)) break;
+        if (task.op === 'scan') await scanVoices(target, account, task);
+        else if (task.op === 'audio') await transcribe(target, account, task, stop);
+        else if (task.op === 'lead') {
+          const body = {account:account.id, chat:task.chat, lines:[], coverage:{}, error:''};
+          const got = await readHistory(target, task.chat, {since:0, max:200, days:365, ms:15000}).catch(() => ({state:'error'}));
+          if (got.state === 'ok') {
+            if ((await accountOf(got.me))?.id !== account.id) break;
+            Object.assign(body, {lines:got.lines, coverage:got.coverage});
+          } else body.error = got.state === 'missing' ? '网页版里找不到这个聊天' : 'WhatsApp 还在加载';
+          await post('/crm/voice/lead', body);
+        } else break;
+      }
+    })().catch(err => { if (err?.message !== 'account') report('补转客户语音', err?.message); }).finally(() => { voicing = null; });
+    return voicing;
+  }
+
   // 初始化：看板交来一位客户，读最近一年、最多 400 条，交给本机服务从头整理
   async function memoryRead(tab, chat, read) {
     const target = {tabId:tab.id, frameIds:[0]};
@@ -218,6 +303,7 @@
     post('/crm/status', {error:(stage + '：' + String(detail || '')).slice(0, 200)}).catch(() => {});
   function sync(target) {
     if (syncing) return syncing;
+    let more = null;
     syncing = (async () => {
       const list = await inPage(target, {op:'list', days:90, marks:MARKS}).catch(err => {
         report('读聊天列表', err.message === 'page' ? '页面没有返回结果' : err.message);
@@ -238,6 +324,7 @@
         throw err;
       });
       await chrome.storage.local.set({crmSynced:Date.now()});
+      if (account && reply.voice === true) more = account;
       if (account && Array.isArray(reply.courtesy)) {
         try { await askCourtesy(list.rows, reply.courtesy, account); } catch {}
       }
@@ -259,8 +346,30 @@
           if (got.state === 'ok' && got.items.length) await post('/crm/greeting', {account:account.id, items:got.items});
         } catch (err) { report('核对历史接待', err.message); }
       }
+      // 全量重评进行中：只读几位客户的聊天交给本机服务核对（不打开聊天、不标已读），每次最多一分半
+      let queue = account ? (reply.evidence || []).filter(id => CHAT.test(id)) : [];
+      const stop = Date.now() + 90000, seen = new Set();
+      while (queue.length && Date.now() < stop) {
+        const chat = queue.shift();
+        if (seen.has(chat)) continue;
+        seen.add(chat);
+        const body = {account:account.id, chat, lines:[], coverage:{}, error:''};
+        try {
+          const got = await readHistory(target, chat, {since:0, max:200, days:365, ms:15000});
+          if (got.state !== 'ok') body.error = got.state === 'missing' ? '网页版里找不到这个聊天' : 'WhatsApp 还在加载';
+          else if ((await accountOf(got.me))?.id !== account.id) break;
+          else Object.assign(body, {lines:got.lines, coverage:got.coverage});
+        } catch { body.error = '读取超时'; }
+        try {
+          const next = await post('/crm/regrade/feed', body);
+          queue.push(...(next.next || []).filter(id => CHAT.test(id)));
+        } catch (err) { report('读取重评证据', err.message); break; }
+      }
       return {ok:true, count:list.rows.length, partial:list.partial === true};
-    })().finally(() => { syncing = null; });
+    })().finally(() => {
+      syncing = null;
+      if (more) voiceWork(target, more);
+    });
     return syncing;
   }
   async function whatsappTab() {

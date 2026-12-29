@@ -1902,3 +1902,8 @@ textarea.input { height: auto; min-height: 56px; padding: 6px 8px; line-height: 
   .cal-row { grid-template-columns: minmax(0, 1fr) auto; }
   .cal-row-date { grid-column: 1 / -1; }
 }
+
+/* 客户语音明细：一条一行，转写另起一行 */
+.d-voice-item { padding: 6px 0; border-top: 1px solid var(--line); }
+.d-voice-item .mem-item-text { flex-basis: 100%; margin: 0; line-height: 1.5; }
+.d-voice-item .mem-input { flex-basis: 100%; }

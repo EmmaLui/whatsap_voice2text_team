@@ -1067,7 +1067,12 @@ class Bench:
                 elif s["kind"] in ("date", "month"):
                     e["kind"] = "month" if s["kind"] == "month" else "date"
             meta = doc["deals"].setdefault(key, {"label": "", "state": "open", "at": line["t"]})
-            if e["kind"] == "cancel":
+            # 晚转好的旧语音：之后客户又有更新的表示，就不能拿以前的取消、延期盖掉现在的状态
+            newer = any(x["t"] > line["t"] and x.get("deal", "main") == key and not x.get("ignored") and
+                        x["kind"] in ("vehicle", "quantity", "price", "payment", "date", "month") for x in doc["evidence"])
+            if e["kind"] in ("cancel", "delay") and newer:
+                pass
+            elif e["kind"] == "cancel":
                 meta.update(state="closed", closedAt=line["t"])
             elif e["kind"] == "delay":
                 meta.update(state="paused", until=e.get("on") or ((e.get("window") or "") + "-31" if e.get("window") else ""))
@@ -1160,6 +1165,21 @@ class Bench:
                 doc["history"] = [h for h in doc["history"] if h.get("manual")]
             st.put("wb_intent", account, doc)
         return removed
+
+    def forget_msgs(self, account, chat, ids):
+        """语音转写更正后：依据是这几条消息、你还没确认的 AI 建议先删掉，再按新文字识别。"""
+        st = self.store
+        for t in st.list("wb_tasks", account, chat):
+            if t.get("source") == "ai" and not t.get("confirmed") and not t.get("locked") and (t.get("msg") or {}).get("id") in ids:
+                st.delete("wb_tasks", account, t["id"])
+        for x in st.list("wb_talks", account, chat):
+            if x.get("source") == "ai" and x.get("state") == "ai" and x.get("msg") in ids:
+                st.delete("wb_talks", account, x["id"])
+        doc = st.get("wb_intent", account, "intent:" + chat)
+        if doc:
+            keep = [e for e in doc["evidence"] if e.get("msg") not in ids or e.get("source") != "ai" or e.get("confirmed")]
+            if len(keep) != len(doc["evidence"]):
+                st.put("wb_intent", account, dict(doc, evidence=keep))
 
     # —— 你在侧栏或看板上操作承诺 ——
     def task_op(self, account, chat, rec, req, now):

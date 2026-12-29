@@ -57,9 +57,9 @@ def complete(conf, text, instructions):
             r = session.post(base + "/chat/completions", headers=headers, json=payload,
                              allow_redirects=False, timeout=(8, 90))
         if r.status_code in (401, 403):
-            raise Problem("密钥无效或无权使用该模型。")
+            raise Problem("密钥无效或无权使用该模型，请重新连接。")
         if r.status_code in (402, 429):
-            raise Problem("请检查接口余额和频率限制。")
+            raise Problem("接口余额、额度不足或请求太频繁，请到服务商后台检查。")
         if r.status_code != 200:
             raise Problem(f"接口返回 HTTP {r.status_code}，请核对地址、模型 ID 和接口兼容性。")
         choice = r.json()["choices"][0]

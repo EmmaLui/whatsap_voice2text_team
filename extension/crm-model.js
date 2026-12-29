@@ -250,6 +250,7 @@
     return rows.slice().sort((a, b) =>
       (STAGE_RANK[a.ai?.stage || ''] ?? 7) - (STAGE_RANK[b.ai?.stage || ''] ?? 7) ||
       (GRADE_RANK[a.grade || ''] ?? 3) - (GRADE_RANK[b.grade || ''] ?? 3) ||
+      !!b.priority - !!a.priority || (b.ai?.lead?.total || 0) - (a.ai?.lead?.total || 0) ||
       (b.bucket === 'reply') - (a.bucket === 'reply') || b.last - a.last || String(a.id).localeCompare(String(b.id)));
   }
 

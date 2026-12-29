@@ -1,6 +1,6 @@
 // 客户长期记忆：详情面板里的「AI 客户记忆」「采购需求档案」「历史报价」「沟通要点」「关键沟通时间轴」，
 // 和顶栏「客户记忆」面板（历史初始化、开关、发给 AI 的内容说明）。
-// 看记忆只读本机服务（GET /crm/memory），不会调用 AI；改记忆走 /crm/memory/edit，只改这台 Mac 上的记录。
+// 看记忆只读本机服务（GET /crm/memory），不会调用 AI；改记忆走 /crm/memory/edit，只改这台电脑上的记录。
 (() => {
   const CRM = globalThis.CRM;
   const M = CRM.model, U = CRM.ui;
@@ -53,7 +53,7 @@
     const [label, title] = SOURCES[source] || ['', ''];
     if (!label) return null;
     const tag = make('span', 'src src-' + source);
-    tag.append(make('span', '', label));
+    tag.append(make('span', '', item.voice && source === 'customer' ? '客户语音转写' : label));
     const day = shortDay(item.date, now);
     if (day) tag.append(make('span', 'src-day', day));
     tag.title = title + (item.date ? '，' + item.date : '') + (item.confirmed ? '；' + item.confirmed + ' 又确认过' : '');
@@ -269,6 +269,8 @@
       const src = srcTag(f, ctx.now);
       if (src) value.append(src);
       if (f.locked) { const l = icon('lock', 12, 'pf-lock'); value.append(l); }
+      if (f.unsure) value.append(U.pill('src src-legacy', '听写不确定，待核实', '这条语音听不太清，请向客户核实，或在「客户语音」里更正'));
+      else if (f.stale) value.append(U.pill('src src-legacy', '以前的说法，待核实', '客户很久没再确认过，不当作现在的需求'));
       if (f.legacy) value.append(U.pill('src src-legacy', '旧版', '升级前从最近 20 条里摘的'));
     } else {
       value.append(make('span', 'pending', '待确认'));
@@ -546,12 +548,14 @@
     }
     box.append(init);
 
+    if (ctx.voice) box.append(voicePanel(ctx.voice, ctx));
+
     // 读不到的情况
     const limits = make('section', 'mem-block');
     limits.append(make('h3', '', '能读到多少'));
     const ul = make('ul', 'mem-bullets');
     for (const t of ['只能读到 WhatsApp 网页版在这台电脑上能载入的记录。读到最早一条会标「已读完历史」；没读完会写明原因，不会当成读完。',
-      '图片、视频、文件只记「[图片]」这类标记；语音只用已经转好的文字；还在解密的消息读不到内容。',
+      '图片、视频、文件只记「[图片]」这类标记；客户语音在本机转成文字后再学；还在解密的消息读不到内容。',
       '初始化时请保持看板和 WhatsApp 网页版开着。关掉看板会自动暂停，回来点「继续」。读历史只是让网页版载入更早的消息，不会打开聊天、不会标已读。']) {
       ul.append(make('li', '', t));
     }
@@ -562,7 +566,7 @@
     const privacy = make('section', 'mem-block');
     privacy.append(make('h3', '', '发给 AI 的内容'));
     const yes = make('ul', 'mem-bullets is-yes');
-    for (const t of ['这位客户已保存的记忆（文字摘要、需求、报价、时间轴）', '新增的聊天文字：谁说的、日期、内容；语音只用已经转好的文字',
+    for (const t of ['这位客户已保存的记忆（文字摘要、需求、报价、时间轴）', '新增的聊天文字：谁说的、日期、内容；客户语音只发转好的文字',
       '电话号码和邮箱会先换成 [号码]、[邮箱]']) yes.append(make('li', '', t));
     const no = make('ul', 'mem-bullets is-no');
     for (const t of ['不发客户名字、号码、头像', '不发图片、视频、音频和文件', '不替你发消息，不标已读']) no.append(make('li', '', t));
@@ -573,10 +577,10 @@
     if (CRM.avatars) {
       const av = make('section', 'mem-block');
       av.append(make('h3', '', '客户头像'));
-      av.append(make('p', 'muted small', '头像只读你在 WhatsApp 网页版本来就能看到的（客户设了隐私的不读），缓存在这台 Mac 上 7 天，不交给 AI 或任何第三方。' +
+      av.append(make('p', 'muted small', '头像只读你在 WhatsApp 网页版本来就能看到的（客户设了隐私的不读），缓存在这台电脑上 7 天，不交给 AI 或任何第三方。' +
         '换了头像的客户可以在详情里点头像，再点「重新读取」。'));
       const clearBtn = button('清除头像缓存', async () => {
-        if (!confirm('清除这台 Mac 上缓存的所有客户头像？\n之后看板会在你看到客户时重新去 WhatsApp 网页版读。')) return;
+        if (!confirm('清除这台电脑上缓存的所有客户头像？\n之后看板会在你看到客户时重新去 WhatsApp 网页版读。')) return;
         clearBtn.disabled = true;
         try {
           const n = await CRM.avatars.clear();
@@ -591,6 +595,51 @@
       box.append(av);
     }
     root.replaceChildren(box);
+  }
+  // 客户语音补学的总进度：自动进行，可以暂停、继续；读不到的列出时间和原因
+  function voicePanel(v, ctx) {
+    const box = make('section', 'mem-block');
+    box.append(make('h3', '', '客户语音补学'));
+    const job = make('div', 'mem-job' + (v.paused ? ' state-paused' : ''));
+    const n = v.voices || {}, left = v.chats - v.scanned;
+    const top = make('div', 'mem-job-top');
+    top.append(make('strong', '', v.paused ? '已暂停' : v.blocked ? '暂时停下' : left || n.wait ? '自动进行中' : '都处理完了'),
+      make('span', 'muted small', '已查 ' + v.scanned + ' / ' + v.chats + ' 位客户'));
+    const bar = make('div', 'mem-progress'), fill = make('i');
+    fill.style.width = Math.round(100 * v.scanned / Math.max(1, v.chats)) + '%';
+    bar.append(fill);
+    job.append(top, bar);
+    const line = (cls, text) => job.append(make('p', cls, text));
+    line('small', '发现语音 ' + (n.found || 0) + ' 条：复用转写 ' + (n.reused || 0) + '，新转写 ' + (n.made || 0) + '，已学入记忆 ' + (n.learned || 0) +
+      '，待处理 ' + (n.wait || 0) + '，读不到 ' + (n.failed || 0) + (n.empty ? '，没听出内容 ' + n.empty : ''));
+    const g = v.grades || {};
+    line('small', '重评客户：升级 ' + (g.up || 0) + '，降级 ' + (g.down || 0) + '，维持 ' + (g.same || 0) + '，首次分级 ' + (g.first || 0) + '，待核实 ' +
+      (g.review || 0) + '，没评成 ' + (v.retry || 0) + '，手动定级跳过 ' + (v.manual || 0));
+    if (v.held) line('muted small', '另有 ' + v.held + ' 位还没回自动欢迎语，按现行规则不分级。');
+    if (v.partial) line('muted small', v.partial + ' 位客户的聊天没翻到开头，稍后会再试。');
+    if (v.outside) line('muted small', '另有 ' + v.outside + ' 个 90 天以前的单聊不在客户看板里，分不清是不是客户，没有读。');
+    if (v.blocked && !v.paused) line('tone-warn small', v.blocked);
+    if (v.error) line('tone-warn small', '上次学习没完成：' + v.error + '。转好的文字都在，稍后只重试学习。');
+    const actions = make('div', 'd-actions');
+    actions.append(v.paused ? button('继续', () => ctx.voiceOp({op:'resume'}, '继续补学客户语音'), 'btn btn-sm btn-primary', {icon:'play'})
+      : button('暂停', () => ctx.voiceOp({op:'pause'}, '已暂停，正在做的这一条做完后停下'), 'btn btn-sm', {icon:'pause'}));
+    if (n.failed || v.retry) actions.append(button('重试没成的', () => ctx.voiceOp({op:'retry'}, '下次同步时重试'), 'btn btn-sm', {icon:'refresh'}));
+    if (n.failed || ctx.voiceProblems) actions.append(button(ctx.voiceProblems ? '收起清单' : '查看读不到的', ctx.toggleProblems, 'btn btn-sm btn-ghost'));
+    job.append(actions);
+    if (ctx.voiceProblems) {
+      const list = make('ul', 'mem-failed');
+      for (const x of ctx.voiceProblems.slice(0, 50)) {
+        const li = make('li');
+        li.append(make('strong', '', x.name || M.identity({id:x.chat, phone:x.chat.split('@')[0], name:''}).title),
+          make('span', 'muted', M.stamp(x.t, Date.now()) + '：' + x.reason + (x.state === 'queued' ? '，还会再试' : '')));
+        list.append(li);
+      }
+      if (ctx.voiceProblems.length > 50) list.append(make('li', 'muted', '还有 ' + (ctx.voiceProblems.length - 50) + ' 条…'));
+      job.append(list);
+    }
+    box.append(job, make('p', 'muted small', 'WhatsApp 网页版开着时，会在每次同步后自动翻找以前漏掉的客户语音，在这台电脑上转成文字，再更新客户记忆和 AI 等级。' +
+      '不打开聊天、不标已读、不标已播放、不发消息，音频不上传也不保存。'));
+    return box;
   }
   function jobView(job, ctx, active) {
     const box = make('div', 'mem-job state-' + job.state);

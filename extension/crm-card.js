@@ -296,6 +296,7 @@
     if (need.country?.value) box.append(row('采购目的国', need.country.value));
     box.append(row('预算', need.budget?.value || ''));
     if (need.timing?.value) box.append(row('采购时间', need.timing.value));
+    if (card.voiceStale) box.append(row('客户语音', '有新转好的语音还没算进来，下面的内容待更新'));
     const last = card.summary || card.lastTalk?.[card.lastTalk.length - 1]?.text || '';
     box.append(row(card.summarySource === 'note' ? '我的备注' : '上次谈到', last));
     if (card.requests?.length) box.append(row('客户要求', card.requests.map(r => r.text).join('；')));

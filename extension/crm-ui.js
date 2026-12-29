@@ -129,7 +129,9 @@
     if (!g) node.textContent = size === 'lg' ? '未打分' : '–';
     if (row.manual) node.append(make('i', 'grade-manual', '手'));
     node.title = row.manual ? '你手动定的 ' + g + ' 类（AI 不会改）' :
-      g ? 'AI 判断的 ' + g + ' 类' : row.ai?.reason || '还没打分';
+      g ? 'AI 按分级规则判断的 ' + g + ' 类' + (row.priority ? '，优先跟进' : '') : row.ai?.reason || '还没打分';
+    if (row.priority && !row.manual) node.append(make('i', 'grade-manual', '优'));
+    if (row.review) node.title += '（待核实：' + row.review + '）';
     if (row.scoring === 'working' || row.scoring === 'queued') node.title += '，正在重新分析';
     return node;
   }
