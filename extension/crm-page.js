@@ -1,6 +1,7 @@
 // 客户看板：扩展后台把它注入 WhatsApp 网页版的顶层页面。
 // 只读聊天列表和消息，不发送、不标已读、不改列表。只有看板上点「打开聊天」才会打开聊天。
 // 读历史（history）只是让网页版从本机记录里多载入一些更早的消息，和你往上翻聊天记录一样，不会打开聊天。
+// 1.28.0：读「地推」标签（labels）只看名字和贴了哪些单聊，不加、不删、不改任何标签；历史补学（olds、deep）和地推背调（tail）也只是读。
 async function crmPage(req) {
   try {
     const mod = name => { try { return window.require(name); } catch { return null; } };
@@ -27,7 +28,10 @@ async function crmPage(req) {
     const sentOk = m => mine(m) !== true || !(typeof m.ack === 'number' && m.ack < 1);
     const marks = Array.isArray(req.marks) ? req.marks.filter(x => typeof x === 'string' && x) : [];
     // 看问候模板，不能只凭图片说明里有公司名就把人工报价当成自动接待。
-    const greet = m => mine(m) === true && m.type === 'image' && typeof m.caption === 'string' &&
+    // 自动问话（1.27.0）按整条文字认；你点「默认发送」发出的海报是你决定发的，算人工回复。
+    const asks = new Set(Array.isArray(req.asks) ? req.asks : []), byHand = new Set(Array.isArray(req.byHand) ? req.byHand : []);
+    const asked = m => mine(m) === true && m.type === 'chat' && asks.has(String(m.body || '').trim());
+    const greet = m => asked(m) || mine(m) === true && m.type === 'image' && !byHand.has(m.id?.id) && typeof m.caption === 'string' &&
       (/^(?:Welcome to|Karibu|Bonjour, merci de contacter) Yuanqi Trucks\b/i.test(m.caption.trim()) ||
        marks.some(x => m.caption.trim().startsWith(x)));
     function autoOf(list) {
@@ -40,7 +44,7 @@ async function crmPage(req) {
           poster ||= m;
           auto.add(m);
           // 同批无字海报不算人工消息，也不单独用作已接待的证据。
-          for (const x of list) if (mine(x) === true && x.type === 'image' && !x.caption &&
+          for (const x of list) if (!asked(m) && mine(x) === true && x.type === 'image' && !x.caption && !byHand.has(x.id?.id) &&
               Math.abs(stamp(x) - stamp(m)) < 180000) auto.add(x);
         } else {
           const ad = incoming?.ctwaContext || incoming?.externalAdReply || incoming?.referral;
@@ -68,6 +72,15 @@ async function crmPage(req) {
     const aliases = chat => [...new Set([chat.id, chat.contact?.id, chat.contact?.phoneNumber,
       chat.contact?.lid, chat.phoneNumber].map(serial).filter(direct))];
     const find = id => Chat.get?.(id) || Chat.getModelsArray().find(c => aliases(c).includes(id)) || null;
+    // 这位客户在列表里的样子：名字、号码、存没存通讯录、是不是归档了
+    const who = chat => {
+      const contact = chat.contact || {};
+      const name = [contact.name, chat.formattedTitle, contact.pushname, contact.verifiedName, chat.name]
+        .find(s => typeof s === 'string' && s.trim()) || '';
+      return {phone:(aliases(chat).find(s => s.endsWith('@c.us')) || '').split('@')[0], name:name.trim().slice(0, 80),
+        saved:contact.isMyContact === true, archived:chat.archive === true};
+    };
+    const single = (chat, me) => direct(serial(chat.id)) && serial(chat.id) !== me && !chat.isGroup && !chat.isBroadcast && !chat.isNewsletter;
     function limit(promise, ms) {
       let timer;
       return Promise.race([promise, new Promise((_, reject) => {
@@ -108,7 +121,58 @@ async function crmPage(req) {
       if (!direct(id) || id === me || chat.isGroup || chat.isBroadcast || chat.isNewsletter) return {state:'other', me};
       const al = aliases(chat);
       const twins = Chat.getModelsArray().filter(c => c !== chat && aliases(c).some(a => al.includes(a)));
-      return {state:twins.length ? 'ambiguous' : 'ok', chat:id, me};
+      // live：页面上看到的最后一条消息。同步还没轮到时，也知道刚才那句建议已经过时
+      const live = (chat.msgs?.getModelsArray?.() || []).filter(activity).reduce((max, m) => Math.max(max, stamp(m)), 0);
+      return {state:twins.length ? 'ambiguous' : 'ok', chat:id, me, live};
+    }
+    // 看板里复制地推建议之前问一句（1.28.0）：这位客户最后一条消息是什么时候。只回时间，不带内容，也不打开聊天。
+    if (req.op === 'last') {
+      const me = selfId(), chat = find(req.chat);
+      if (!chat || !single(chat, me)) return {state:'missing', me};
+      return {state:'ok', me, live:(chat.msgs?.getModelsArray?.() || []).filter(activity).reduce((max, m) => Math.max(max, stamp(m)), 0)};
+    }
+
+    // 地推标签（1.28.0）：只读。带回名字里有「地推」的标签，和贴了这些标签的单聊（归档的、很久没联系的也算）。
+    // 标签读不到时写 unreadable，不当成「没有地推客户」；个人号没有标签写 personal。
+    if (req.op === 'labels') {
+      const me = selfId();
+      const conn = mod('WAWebConnModel')?.Conn;
+      const business = conn?.isSMB ?? ['smba', 'smbi'].includes(conn?.platform);
+      const all = store.Label?.getModelsArray?.();
+      if (!Array.isArray(all) || !all.length) return {state:'ok', me, kind:business || !conn ? 'unreadable' : 'personal', labels:[], items:[]};
+      const labels = all.filter(l => l?.id != null && typeof l.name === 'string' && l.name.includes('地推')).slice(0, 50)
+        .map(l => ({id:String(l.id), name:l.name.trim().slice(0, 60), model:l}));
+      if (!labels.length) return {state:'ok', me, kind:business ? 'ok' : 'personal', labels:[], items:[]};
+      // 聊天自己记着贴了哪些标签；标签那边也有一份名单。哪边有都算
+      const listed = new Map();
+      for (const l of labels) {
+        for (const x of l.model.labelItemCollection?.getModelsArray?.() || []) {
+          const id = serial(x?.parentId);
+          if (direct(id)) listed.set(id, (listed.get(id) || new Set()).add(l.id));
+        }
+      }
+      const items = [];
+      for (const chat of Chat.getModelsArray()) {
+        try {
+          if (items.length >= 5000 || !single(chat, me)) continue;
+          const own = new Set((Array.isArray(chat.labels) ? chat.labels : []).map(x => String(x?.id ?? x)));
+          const on = labels.map(l => l.id).filter(id => own.has(id) || aliases(chat).some(a => listed.get(a)?.has(id)));
+          if (on.length) items.push({chat:serial(chat.id), ...who(chat), last:stamp(chat), labels:on});
+        } catch { continue; }
+      }
+      return {state:'ok', me, kind:'ok', labels:labels.map(({id, name}) => ({id, name})), items};
+    }
+
+    // 历史补学第一步：90 天以上没动静的单聊，只列名字、号码和最后时间，由你在看板上说哪些是客户。不读消息。
+    if (req.op === 'olds') {
+      const me = selfId(), before = Date.now() - 90 * DAY, chats = [];
+      for (const chat of Chat.getModelsArray()) {
+        try {
+          const last = stamp(chat);
+          if (chats.length < 3000 && last > 0 && last < before && single(chat, me)) chats.push({chat:serial(chat.id), ...who(chat), last});
+        } catch { continue; }
+      }
+      return {state:'ok', me, chats};
     }
 
     if (req.op === 'list') {
@@ -127,12 +191,7 @@ async function crmPage(req) {
           const last = stamp(chat);
           // 90 天以上的单聊：只报编号和最后时间，用来核实老客户最近确实没有新消息（不读名字、消息）
           if (!(last >= since)) { if (last > 0 && older.length < 3000) older.push([id, last]); continue; }
-          const contact = chat.contact || {};
-          const phone = (aliases(chat).find(s => s.endsWith('@c.us')) || '').split('@')[0];
-          const name = [contact.name, chat.formattedTitle, contact.pushname, contact.verifiedName, chat.name]
-            .find(s => typeof s === 'string' && s.trim()) || '';
-          const row = {id, phone, name:name.trim().slice(0, 80), saved:contact.isMyContact === true,
-            archived:chat.archive === true, unread:Math.max(0, Number(chat.unreadCount) || 0),
+          const row = {id, ...who(chat), unread:Math.max(0, Number(chat.unreadCount) || 0),
             last, lastIn:0, lastOut:0, src:'', outManual:0, replyAt:0};
           const messages = () => (chat.msgs?.getModelsArray?.() || []).filter(activity).sort((a, b) => stamp(a) - stamp(b));
           let loaded = messages();
@@ -353,6 +412,78 @@ async function crmPage(req) {
         coverage:{...evidence, earliest:Number.isFinite(low) ? low : 0, reason:picked.length < fresh.length ? 'max' : reason,
           loaded:usable.length, media:picked.filter(m => m.type !== 'chat').length,
           unreadable:sorted.filter(m => m.type === 'ciphertext' && stamp(m) >= floor).length}};
+    }
+
+    // 往前翻到开头（同一位客户的几个聊天编号一起）。enough：够了就停。停下的原因如实带回，不打开聊天、不标已读。
+    async function rewind(chats, deadline, enough = () => false) {
+      const loader = mod('WAWebChatLoadMessages');
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const seen = [];
+      for (const chat of chats) {
+        const count = () => (chat.msgs?.getModelsArray?.() || []).length;
+        if (!count()) await fetchLast(chat);
+        let reason = '', stalls = 0;
+        while (!reason) {
+          const load = chat.msgs?.msgLoadState;
+          if (load?.noEarlierMsgs) reason = 'start';
+          else if (enough()) reason = 'enough';
+          else if (!loader?.loadEarlierMsgs) reason = 'unsupported';
+          else if (Date.now() > deadline) reason = 'time';
+          if (reason) break;
+          if (load?.isLoadingEarlierMsgs) { await sleep(300); continue; }
+          const before = count();
+          try { await limit(loader.loadEarlierMsgs({chat}), 8000); }
+          catch (err) { reason = err?.message === 'timeout' ? 'time' : 'error'; break; }
+          if (count() === before) {
+            if (++stalls >= 3) reason = chat.msgs?.msgLoadState?.noEarlierMsgs ? 'start' : 'stalled';
+            else await sleep(600);
+          } else {
+            stalls = 0;
+            await sleep(150);     // 一批之间歇一下，不拖慢 WhatsApp
+          }
+        }
+        const eoh = chat.endOfHistoryTransferType;
+        seen.push({reason, complete:reason !== 'start' ? null : eoh === 1 ? true : (eoh === 0 || eoh === 2) ? false : null});
+      }
+      const why = ['time', 'error', 'unsupported', 'stalled', 'enough', 'start'].find(r => seen.some(x => x.reason === r)) || 'start';
+      return {reason:why, complete:why !== 'start' || seen.some(x => x.complete === null) ? null : seen.every(x => x.complete)};
+    }
+    // 这位客户的几个聊天（电话号码和 LID 可能各有一个），读到的消息合在一起按时间排。自动接待不算聊天内容
+    const group = () => [...new Set([req.chat, ...(Array.isArray(req.also) ? req.also : []).slice(0, 6)].filter(x => typeof x === 'string' && direct(x)).map(find).filter(Boolean))];
+    function merged(chats) {
+      const all = chats.flatMap(chat => {
+        const sorted = (chat.msgs?.getModelsArray?.() || []).filter(m => activity(m) && stamp(m) > 0).sort((a, b) => stamp(a) - stamp(b));
+        const {auto} = autoOf(sorted);
+        return sorted.map(m => ({m, t:stamp(m), id:String(msgId(m) || ''), ok:readable(m) && !!msgId(m) && !auto.has(m)}));
+      });
+      return all.sort((a, b) => a.t - b.t || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    }
+
+    // 历史补学：一直往前翻到开头，不限条数、不限年份。时间不够就只报翻到哪了，下次接着翻；
+    // 翻到头（或本机服务说就这些了）才按时间顺序交，一次最多 max 条，剩几条写在 left。
+    if (req.op === 'deep') {
+      const chats = group();
+      if (!chats.length) return {state:'missing'};
+      const deadline = Date.now() + Math.max(3000, Math.min(45000, Number(req.ms) || 25000));
+      const {reason, complete} = await rewind(chats, deadline);
+      const all = merged(chats), usable = all.filter(x => x.ok);
+      const coverage = {reason, complete, earliest:all[0]?.t || 0, loaded:usable.length,
+        unreadable:all.filter(x => x.m.type === 'ciphertext').length, media:usable.filter(x => x.m.type !== 'chat').length};
+      if (reason === 'time' && req.force !== true) return {state:'ok', me:selfId(), lines:[], left:0, coverage};
+      const after = Math.max(0, Number(req.after) || 0), skip = new Set(Array.isArray(req.skip) ? req.skip : []);
+      const rest = usable.filter(x => x.t >= after && !skip.has(x.id));
+      const max = Math.max(1, Math.min(240, Number(req.max) || 240));
+      return {state:'ok', me:selfId(), lines:rest.slice(0, max).map(x => line(x.m)), left:Math.max(0, rest.length - max), coverage};
+    }
+
+    // 地推背调：最近的聊天，最多 max 条。内存里不够才往前载几批。
+    if (req.op === 'tail') {
+      const chats = group();
+      if (!chats.length) return {state:'missing'};
+      const max = Math.max(1, Math.min(160, Number(req.max) || 160));
+      const count = () => merged(chats).filter(x => x.ok).length;
+      await rewind(chats, Date.now() + Math.max(3000, Math.min(30000, Number(req.ms) || 12000)), () => count() >= max);
+      return {state:'ok', me:selfId(), lines:merged(chats).filter(x => x.ok).slice(-max).map(x => line(x.m))};
     }
 
     // 客户语音补查：一直往前翻到网页版能读到的开头（或上次查到的地方），列出客户发来的每一条语音，

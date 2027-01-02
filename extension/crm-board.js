@@ -1,5 +1,6 @@
 // 客户看板：销售工作台。数据来自本机服务（/crm/data、/crm/update、/crm/memory、/crm/wb），打开聊天、同步和读历史交给扩展后台。
 // 1.22.0：默认打开「首页」；新增「报价与利润」「沉睡激活」；今日待办加了约定筛选（页面在 crm-wb-views.js）。
+// 1.28.0：新增「地推客户」「销售周报」（crm-field.js、crm-reports.js，只有个人版有；没有这几个文件就不显示）。
 // 跟进分组用本机服务算好的 bucket / due / since / reason；这里只负责排版、筛选和操作。
 // 历史初始化由你在「客户记忆」面板里开始，看板开着时一位一位做；看客户详情只读本机，不调用 AI。
 (() => {
@@ -17,12 +18,14 @@
     {key:'focus', label:'重点客户', icon:'target', group:'work'},
     {key:'stage', label:'销售阶段', icon:'kanban', wide:true, group:'work'},
     {key:'all', label:'全部客户', icon:'list', group:'work'},
+    {key:'field', label:'地推客户', icon:'tag', own:true, group:'work', needs:'field'},
+    {key:'reports', label:'销售周报', icon:'note', wide:true, own:true, group:'deal', needs:'reports'},
     {key:'quotes', label:'报价与利润', icon:'percent', wide:true, own:true, group:'deal'},
     {key:'revive', label:'沉睡激活', icon:'refresh', wide:true, own:true, group:'deal'},
     {key:'calendar', label:'营销日历', icon:'calendar', wide:true, own:true, group:'deal'},
     {key:'inquiry', label:'询盘分析', icon:'radar', wide:true, own:true, group:'data'},
     {key:'stats', label:'数据概览', icon:'chart', wide:true, group:'data'},
-  ];
+  ].filter(v => !v.needs || CRM[v.needs]);
   const TODAY_MODES = [['follow', '客户跟进'], ['me', '我的承诺'], ['customer', '客户承诺'], ['confirm', '待确认']];
   const FOCUS_TABS = [
     {key:'all', label:'全部重点', test:M.isFocus},
@@ -62,6 +65,7 @@
     // 工作台默认打开首页（从 WhatsApp 的「客户」进来也是首页）；地址里带了 #view=… 就进那一页
     view:'home',
     todayMode:'follow', temp:null, focusChat:'', wb:null, wbError:'',
+    stamp:0, showBlock:'',                 // 读过几次（商机和地推跟着重新读）；进来以后要滚到详情里的哪一块
     focusTab:FOCUS_TABS.some(t => t.key === saved.focusTab) ? saved.focusTab : 'all',
     sort:{today:M.SORTS[saved.sort?.today] ? saved.sort.today : 'priority', all:M.SORTS[saved.sort?.all] ? saved.sort.all : 'priority'},
     filter:restoredFilter,
@@ -341,7 +345,7 @@
       ui.scoring.checked = !!data.settings?.scoring;
       ui.scoringText.textContent = data.chatgpt ? 'AI 记忆分析' : 'AI 记忆分析（未登录）';
       ui.login.hidden = !!data.chatgpt;
-      const badge = CRM.memory.jobBadge(data.memory?.job);
+      const badge = CRM.memory.jobBadge(data.memory?.job) || CRM.memory.jobBadge(data.memory?.uses).replace('初始化', '补识别');
       ui.memBadge.textContent = badge;
       ui.memBadge.hidden = !badge;
       ui.memBtn.classList.toggle('is-on', state.memPanel.open);
@@ -386,6 +390,7 @@
     if (state.wb) {
       counts.quotes = (state.wb.quotes || []).filter(q => q.state === 'review').length || undefined;
       counts.revive = (state.wb.revive?.candidates || []).length || undefined;
+      if (state.wb.weekly) counts.reports = '!';           // 上周周报没定稿、没送到或有冲突
     }
     for (const [key, {b, count}] of ui.tabButtons) {
       b.classList.toggle('is-on', key === state.view);
@@ -969,7 +974,7 @@
       change, toggleStar, markHandled, rescore, openChat, close:() => select(null),
       next:() => step(1), prev:() => step(-1), toast,
       position:state.order.indexOf(row.id), total:state.order.length,
-      mem:memFor(row), voice:voiceFor(row), voiceOp, memEdit, initOne, reloadMemory:r => { memo.delete(r.id); renderDetail(Date.now(), true); },
+      mem:memFor(row), voice:voiceFor(row), voiceOp, memEdit, initOne, fillOne, reloadMemory:r => { memo.delete(r.id); renderDetail(Date.now(), true); },
       refresh:() => renderDetail(Date.now(), true), memoryEnabled:!!state.data.settings?.scoring,
       inqEdit, today:state.data.inquiry?.today || '',
       wbSections:r => CRM.wbViews.detailSections(r, wbCtx(now)),
@@ -979,7 +984,18 @@
   // —— 工作台（约定、意向、报价、激活）共用的上下文 ——
   function wbCtx(now) {
     return {rows:state.data?.rows || [], wb:state.wb, wbError:state.wbError, now, api, worker, toast, select, openChat,
-      post:wbPost, drill, go, rerender:() => render(), focusChat:state.focusChat, synced:state.data?.synced || 0, syncNow};
+      post:wbPost, drill, go, rerender:() => render(), focusChat:state.focusChat, synced:state.data?.synced || 0, syncNow,
+      account:state.data?.memory?.account?.id || '', stamp:state.stamp, selected:state.selected, change, changed:load,
+      track:(id, node) => { rowNodes.set(id, node); state.order.push(id); }, untrack:() => { rowNodes.clear(); state.order = []; },
+      current:() => state.selected,
+      redraw:(chat, force = false) => { if (state.selected === chat) { renderDetail(Date.now(), force); showBlock(); } }};
+  }
+  // 从侧栏点「看依据」进来：详情里那一块画出来以后滚过去，只滚一次
+  function showBlock() {
+    const node = state.showBlock && ui.detail.querySelector(state.showBlock);
+    if (!node) return;
+    state.showBlock = '';
+    node.scrollIntoView?.({block:'start'});
   }
   async function wbPost(body, done = '已保存') {
     try {
@@ -1037,6 +1053,7 @@
     state.view = view;
     state.focusChat = view === 'quotes' && /^\d{5,24}@(c\.us|lid)$/.test(chat) ? chat : '';
     if (/^\d{5,24}@(c\.us|lid)$/.test(chat) && view !== 'quotes') state.selected = chat;
+    state.showBlock = {field:'.sr-d-field', deals:'.sr-d-deals', profile:'.d-uses'}[p.get('tab')] || '';
     try { history.replaceState(null, '', location.pathname + location.search); } catch {}
     return true;
   }
@@ -1064,10 +1081,11 @@
     ui.filters.hidden = own || tasksOnly;
     if (own || (tasksOnly && !state.temp)) ui.chips.hidden = true;
     ui.main.dataset.view = state.view;
-    if (!rows.length && !['inquiry', 'home', 'quotes', 'revive', 'calendar'].includes(state.view)) renderNoData();
+    if (!rows.length && !['inquiry', 'home', 'quotes', 'revive', 'calendar', 'reports', 'field'].includes(state.view)) renderNoData();
     else ({home:() => CRM.wbViews.renderHome(ui.main, wbCtx(now)), quotes:() => CRM.wbViews.renderQuotes(ui.main, wbCtx(now)),
       revive:() => CRM.wbViews.renderRevive(ui.main, wbCtx(now)),
       calendar:() => CRM.calViews.renderCalendar(ui.main, wbCtx(now)),
+      reports:() => CRM.reports.render(ui.main, wbCtx(now)), field:() => CRM.field.render(ui.main, wbCtx(now)),
       today:() => renderToday(visible, rows, now), focus:() => renderFocus(visible, now), stage:() => renderStage(visible, now),
       all:() => renderAll(visible, now), inquiry:() => renderInquiry(rows, now), stats:() => renderStats(visible, rows, now)})[state.view]();
     if (state.selected && state.order.includes(state.selected)) state.anchor = state.order.indexOf(state.selected);
@@ -1131,11 +1149,13 @@
       // 头像按 WhatsApp 账号分开缓存；换了账号就清掉内存里的头像
       CRM.avatars?.setup({account:data.memory?.account?.id || '', worker, api});
       state.data = data;
+      state.stamp++;
       if (state.error) banner('');
       state.error = '';
       render();
       // 刷新看板前正在做的初始化：接着做（关掉看板超过 3 分钟的，本机服务已经改成暂停，要你点继续）
       if (data.memory?.job?.state === 'running' && !driving) driveJob();
+      if (data.memory?.uses?.state === 'running' && !filling) driveUses();
     } catch (err) {
       state.error = err.message || '连不上';
       const help = '请确认本机服务在运行（状态：http://127.0.0.1:18765/health）。';
@@ -1401,10 +1421,84 @@
     const r = await jobAction('start', {scope}, '已开始初始化，可以随时暂停');
     if (r) state.memPanel.estimate = null;
   }
+  // —— 补识别用车需求（1.29.0）：同样一位一位读历史，只补这一块，不改等级和阶段 ——
+  const usesPanel = {scope:'focus', est:null, loading:false, error:''};
+  const usesApi = body => api('/crm/uses/job', {account:state.data?.memory?.account?.id, ...body});
+  let filling = false;
+  function applyUses(job) {
+    if (!state.data) return;
+    state.data.memory = {...(state.data.memory || {}), uses:job};
+    renderTop(Date.now());
+  }
+  async function driveUses() {
+    if (filling) return;
+    filling = true;
+    try {
+      for (let guard = 0; guard < 5000; guard++) {
+        const r = await usesApi({action:'next'});
+        applyUses(r.job);
+        if (r.wait) { await sleep(2500); continue; }
+        if (!r.chat) {
+          if (r.job?.state === 'done') toast('补识别完成：处理 ' + r.job.done + ' 位，失败 ' + r.job.failed.length + ' 位');
+          break;
+        }
+        const res = await worker({action:'memory-read', chat:r.chat, read:r.read});
+        if (!res?.ok) {
+          applyUses((await usesApi({action:res?.noTab ? 'release' : 'failed', chat:r.chat, error:res?.error || '读取聊天记录没有成功。'})).job);
+          if (res?.noTab) break;
+          continue;
+        }
+        for (let wait = 0; wait < 400; wait++) {
+          await sleep(2500);
+          const st = await usesApi({action:'status'});
+          applyUses(st.job);
+          if (!st.job || st.job.current !== r.chat) break;
+        }
+        memo.delete(r.chat);
+        load();
+      }
+    } catch (err) {
+      toast('补识别中断：' + err.message + '。可以在「客户记忆」里点继续。', 'error');
+    } finally {
+      filling = false;
+      load();
+    }
+  }
+  async function usesAction(action, extra = {}) {
+    try {
+      const r = await usesApi({action, ...extra});
+      applyUses(r.job);
+      if (action === 'undo') { memo.clear(); load(); }
+      if (r.job?.state === 'running') driveUses();
+      return r;
+    } catch (err) {
+      toast(err.message, 'error');
+      return null;
+    }
+  }
+  async function estimateUses(scope) {
+    Object.assign(usesPanel, {scope, loading:true, error:'', est:null});
+    renderMemPanel();
+    try { usesPanel.est = await usesApi({action:'estimate', scope}); } catch (err) { usesPanel.error = err.message; }
+    usesPanel.loading = false;
+    renderMemPanel();
+  }
+  async function startUses() {
+    const est = usesPanel.est;
+    if (!est?.count || !confirm('给 ' + est.count + ' 位客户补识别用车需求？\n预计 ' + est.calls[0] + '–' + est.calls[1] + ' 次 AI 调用，约 ' + est.minutes[0] + '–' + est.minutes[1] +
+      ' 分钟。只补客户业务和用车需求，不改等级、阶段、约定和报价。随时可以暂停，做完还能整批撤销。')) return;
+    if (await usesAction('start', {scope:usesPanel.scope})) usesPanel.est = null;
+  }
+  async function fillOne(row) {
+    const title = M.identity(row).title;
+    if (!confirm('读「' + title + '」最近一年、最多 400 条聊天，补上客户业务和用车需求？\n会用 1–7 次 AI 调用。不改等级、阶段、约定和报价，你填的和锁定的都保留。')) return;
+    if (await usesAction('start', {scope:'one', chat:row.id})) { state.memPanel.open = true; toast('开始读取「' + title + '」的历史…'); renderTop(Date.now()); }
+  }
   function toggleMemPanel() {
     const mp = state.memPanel;
     mp.open = !mp.open;
     if (mp.open && !mp.estimate && !mp.loading) estimate(mp.scope);
+    if (mp.open && !usesPanel.est && !usesPanel.loading) estimateUses(usesPanel.scope);
     renderTop(Date.now());
   }
   function renderMemPanel() {
@@ -1420,6 +1514,7 @@
       pause:() => jobAction('pause', {}, '已暂停，正在做的这位做完后停下'),
       resume:() => jobAction('resume', {}, '继续初始化'),
       retry:() => jobAction('retry', {}, '重试失败的客户'),
+      uses:{...usesPanel, estimate:estimateUses, start:startUses, act:usesAction},
       cancel:() => jobAction('cancel', {}, '已结束初始化，做完的客户记忆都保留'),
     });
   }

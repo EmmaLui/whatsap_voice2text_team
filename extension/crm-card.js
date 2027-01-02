@@ -156,6 +156,7 @@
       ui.form = c.chat ? formOf.get(c.chat) || '' : '';
       ui.reviewing = null;
       ui.deal = '';
+      ui.useCase = '';
       ui.open = {};
       ui.showEvidence = false;
       shownToken = c.token;
@@ -194,6 +195,7 @@
       body.append(warn);
     }
     renderHead(card, now);
+    renderField(card, now);
     renderIntent(card, now);
     renderNeed(card);
     renderTasks(card, now);
@@ -218,6 +220,58 @@
     if (card.stage) line.append(make('span', 'v2tk-pill', card.stage));
     if (card.dnd) line.append(make('span', 'v2tk-pill is-warn', '勿扰'));
     body.append(line);
+  }
+
+  // 地推客户（1.28.0，个人版）：一句话、最值得弄清的一件事、建议原文和中文意思。完整依据、分支话术和历史在工作台里。
+  // 只复制能发的外语正文；复制前再核对一次有没有新消息，过时的不给复制。复制不算已跟进。
+  function renderField(card, now) {
+    const f = card.field;
+    if (!f) return;
+    const a = f.advice || {}, pace = a.pace || {};
+    const box = section('地推客户', btn('看依据', () => ask({action:'board', target:{view:'field', chat:card.chat, tab:'field'}}), 'v2tk-link'));
+    const hint = (text, ...tools) => { const h = make('div', 'v2tk-hint', text); h.append(...tools); box.append(h); };
+    if (f.doubt) {
+      hint('贴了相近的标签，是地推客户吗？', btn('是', () => act('field', {op:'mark', on:true}, '已标为地推客户'), 'v2tk-link'),
+        btn('不是', () => act('field', {op:'mark', on:false}, '好，不当成地推客户'), 'v2tk-link'));
+    } else if (!f.on) hint('以前是地推客户，标签已经拿掉。', btn('重新标上', () => act('field', {op:'mark', on:true}, '已标为地推客户'), 'v2tk-link'));
+    box.append(make('p', 'v2tk-judge', f.judge || '还没背调。点「背调」会读这位客户的聊天，整理出做什么生意、有没有合作可能。'));
+    if (f.unknown?.[0]) box.append(row('最值得弄清', f.unknown[0]));
+    if (f.buy) {
+      hint('客户提到要买' + (f.buy.need ? '：' + f.buy.need : '车'), btn('去建商机', () => ask({action:'board', target:{view:'field', chat:card.chat, tab:'field'}}), 'v2tk-link'));
+    }
+    if (a.say) {
+      const line = make('p', 'v2tk-say' + (a.ok ? '' : ' is-off'), a.say);
+      line.dir = 'auto';
+      box.append(line, make('p', 'v2tk-muted', a.zh));
+    }
+    if (!a.say && a.why && !a.block) box.append(make('p', 'v2tk-muted', a.why));
+    if (a.block) box.append(make('div', 'v2tk-warn', a.block));
+    else if (pace.why) box.append(make('p', 'v2tk-muted', [pace.day ? dayWord(pace.day, now) : '', pace.why].filter(Boolean).join(' · ')));
+    const tools = make('div', 'v2tk-inline');
+    if (a.say) {
+      const copy = btn('复制建议', () => copyAdvice(card, a.say), 'v2tk-btn v2tk-mini', a.ok ? '只复制外语正文，发之前自己再看一眼' : a.block || '');
+      copy.disabled = !a.ok;
+      tools.append(copy);
+    }
+    const again = btn(f.want ? '正在排队…' : f.judge ? '更新建议' : '背调', () => act('field', {op:'want', full:!f.judge}, '正在读最新聊天，整理好会显示在这里'), 'v2tk-btn v2tk-mini');
+    again.disabled = !!f.want;
+    tools.append(again);
+    if (f.pause) tools.append(btn('恢复联系', () => act('field', {op:'resume'}, '已恢复联系'), 'v2tk-link'));
+    else tools.append(btn('暂停', () => act('field', {op:'pause', why:'先放一放', until:''}, '已暂停，不再给建议也不催'), 'v2tk-link'));
+    box.append(tools);
+    if (f.error && !f.want) box.append(make('p', 'v2tk-muted', '上次没整理成：' + f.error));
+    body.append(box);
+  }
+  async function copyAdvice(card, text) {
+    const token = core.token;
+    await core.latest();
+    if (core.token !== token || core.chat !== card.chat) return say('聊天已经切换，没有复制。', 'error');
+    if (core.state !== 'ready') return say('没有复制：' + (core.error || '连不上本机服务。'), 'error');
+    const a = core.card.field?.advice;
+    if (!a?.ok) return say('没有复制：' + (a?.block || '这条建议已经用不了，请更新建议'), 'error');
+    if (a.say !== text) return say('建议刚更新过，没有复制旧的。看一眼新的再点。', 'error');
+    try { await navigator.clipboard.writeText(a.say); } catch { return say('没有复制成功，请自己选中文字复制。', 'error'); }
+    say('已复制外语正文，发之前自己再看一眼');
   }
 
   const PARTS = [['need', '需求明确度', 25], ['price', '报价互动', 20], ['deal', '交易推进', 30], ['time', '采购时间', 15],
@@ -288,12 +342,93 @@
     body.append(box);
   }
 
+  // 客户业务、运输任务、路线路况、用车与交付（1.29.0）。点一行看原话、日期、来源和以前的说法。
+  // 展开、切换、复制都只用已经读到的内容：不调用 AI、不发送、不改已读。
+  const SAID = {customer:'客户文字', manual:'人工', sales:'我方说的'};
+  const PICK = {client:null, haul:['cargo', 'trip_load', 'haul_distance', 'utilization'], road:['haul_route', 'road_conditions'],
+    deliver:['operation_country', 'delivery_city', 'port', 'trade_term']};
+  function useCase(card) { const list = card.uses.cases; return list.find(c => c.id === ui.useCase) || list[0]; }
+  function proof(x) {
+    const item = make('div', 'v2tk-ev');
+    const top = make('div', 'v2tk-ev-top');
+    const from = x.source === 'customer' && x.voice ? '客户语音转写' : SAID[x.source] || '';
+    top.append(make('b', '', x.label), make('span', 'v2tk-muted', [from, x.date, x.locked ? '已锁定' : ''].filter(Boolean).join(' · ')));
+    item.append(top);
+    if (x.raw) { const q = make('q', 'v2tk-quote', x.raw); q.dir = 'auto'; item.append(q); }
+    const notes = [x.field === 'port' ? x.use : '', x.match ? '国家是按地名匹配的，不是客户原话' : '', x.why, x.gap,
+      x.status === 'suggest' ? '新说法，等你在工作台采用或忽略' : x.status === 'old' ? '以前的说法' + (x.until ? '，到 ' + x.until : '') : ''].filter((t, i, all) => t && all.indexOf(t) === i);
+    if (notes.length) item.append(make('div', 'v2tk-muted', notes.join('；')));
+    return item;
+  }
+  function renderUses(box, card) {
+    const uses = card.uses, cur = useCase(card);
+    if (uses.cases.length > 1) {
+      const chips = make('div', 'v2tk-chips');
+      for (const c of uses.cases) chips.append(btn(c.title, () => { ui.useCase = c.id; render(core); }, 'v2tk-chip' + (c === cur ? ' is-on' : '')));
+      box.append(chips);
+    }
+    if (cur.deal) box.append(row('关联商机', cur.deal.no));
+    const all = [...uses.client, ...cur.transport, ...cur.delivery, ...(cur.own || [])];
+    for (const line of cur.lines) {
+      const r = make('div', 'v2tk-row'), key = 'use:' + line.key;
+      const open = btn(line.text || '未提及', () => { ui.open[key] = !ui.open[key]; render(core); }, 'v2tk-val v2tk-use' + (line.text ? line.key === 'check' ? ' is-check' : '' : ' is-empty'), '看原话、日期和来源');
+      open.setAttribute('aria-expanded', String(!!ui.open[key]));
+      r.append(make('span', 'v2tk-key', line.label), open);
+      box.append(r);
+      if (!ui.open[key]) continue;
+      const rows = line.key === 'client' ? uses.client : line.key === 'check' ? all : all.filter(x => PICK[line.key].includes(x.field));
+      const more = make('div', 'v2tk-evidence');
+      for (const f of rows) {
+        for (const x of [...f.items, ...f.suggest, ...(line.key === 'check' ? [] : f.old)]) {
+          if (line.key !== 'check' || x.status === 'check' || x.status === 'suggest' || x.gap) more.append(proof(x));
+        }
+        if (line.key !== 'check' && !f.items.length && f.state !== 'na') more.append(make('div', 'v2tk-muted', f.label + '：未提及'));
+      }
+      box.append(more);
+    }
+    if (uses.suggestions) box.append(make('div', 'v2tk-hint', '有 ' + uses.suggestions + ' 条新说法和你确认的不一样，点「修改」处理。'));
+    if (uses.loose.length) {
+      const loose = make('div', 'v2tk-warn', '待归属（不知道说的是哪一批车）');
+      for (const x of uses.loose) loose.append(proof(x));
+      box.append(loose);
+    }
+    renderAsk(box, card, cur);
+  }
+  function renderAsk(box, card, cur) {
+    const q = cur?.ask;
+    if (!q) return;
+    const line = make('p', 'v2tk-say', q.text);
+    line.dir = 'auto';
+    const tools = make('div', 'v2tk-task-tools');
+    tools.append(btn('复制追问', () => copyAsk(card, cur.id, q.text), 'v2tk-btn v2tk-mini', '只复制给客户的那句话，不会发送'));
+    box.append(make('div', 'v2tk-sub-title', '建议追问：' + q.why), line, tools);
+  }
+  async function copyAsk(card, id, text) {
+    const token = core.token;
+    await core.latest();
+    if (core.token !== token || core.chat !== card.chat) return say('聊天已经切换，没有复制。', 'error');
+    if (core.state !== 'ready') return say('没有复制：' + (core.error || '连不上本机服务。'), 'error');
+    const now = (core.card.uses?.cases || []).find(c => c.id === id)?.ask;
+    if (now?.text !== text) return say('这个问题刚有了变化，没有复制旧的。看一眼新的再点。', 'error');
+    try { await navigator.clipboard.writeText(text); } catch { return say('没有复制成功，请自己选中文字复制。', 'error'); }
+    say('已复制，发之前自己再看一眼');
+  }
   function renderNeed(card) {
     const box = section('采购需求');
-    const need = card.need || {};
+    const need = card.need || {}, uses = card.uses, known = uses && !uses.empty;
+    if (uses) box.children[0].append(btn('修改', () => ask({action:'board', target:{view:'all', chat:card.chat, tab:'profile'}}), 'v2tk-link', '在工作台里改、锁定、采用或忽略'));
     box.append(row('要买什么', needLine(need)));
-    box.append(row('目的港', need.port?.value || ''));
-    if (need.country?.value) box.append(row('采购目的国', need.country.value));
+    if (known) renderUses(box, card);
+    else {
+      box.append(row('目的港', need.port?.value || ''));
+      if (need.country?.value) box.append(row('采购目的国', need.country.value));
+      if (uses) {
+        const none = row('用车需求', '未提及（拉什么、每趟多少、跑多远、在哪用）');
+        none.children[1].classList.add('is-empty');
+        box.append(none);
+        renderAsk(box, card, uses.cases[0]);
+      }
+    }
     box.append(row('预算', need.budget?.value || ''));
     if (need.timing?.value) box.append(row('采购时间', need.timing.value));
     if (card.voiceStale) box.append(row('客户语音', '有新转好的语音还没算进来，下面的内容待更新'));
@@ -435,6 +570,8 @@
       nav.append(btn('本轮已处理', () => act('update', {handled:card.lastIn}, '本轮已处理。客户再来新消息会回到「等我回复」'), 'v2tk-link',
         '只改工作台，不标已读、不发消息'));
     }
+    // 个人版才有地推客户：不是的，给一个手动标记的入口
+    if (card.field === null) nav.append(btn('标为地推', () => act('field', {op:'mark', on:true}, '已标为地推客户，不会再自动发通用问车'), 'v2tk-link', '在活动、市场或拜访时认识的客户'));
     nav.append(btn('完整档案', () => ask({action:'board', target:{view:'all', chat:card.chat, tab:'profile'}}), 'v2tk-link'),
       btn('首页', () => ask({action:'board', target:{view:'home'}}), 'v2tk-link'));
     body.append(nav);

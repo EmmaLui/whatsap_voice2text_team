@@ -52,9 +52,7 @@
   const bar = make('div', 'v2td-bar');
   bar.setAttribute('role', 'group');
   bar.setAttribute('aria-label', 'AI 草稿助手');
-  const brand = make('span', 'v2td-brand', '✦');
-  brand.title = 'AI 草稿助手';
-  bar.append(brand);
+  button(bar, '✦', openLogin, 'v2td-brand', 'AI 登录与设置：点开可以登录、换账号');
   const SHORT = { en: '英文', fr: '法语', sw: '斯语', polish: '润色' };
   const quick = {};
   for (const [mode, label] of Object.entries(MODES)) {
@@ -65,9 +63,23 @@
   status.setAttribute('role', 'status');
   status.hidden = true;
   bar.append(status);
+  // 登录失效时出现在提示旁边；提示和按钮一直留着，点了才收起
+  const login = button(bar, '去登录', openLogin, 'v2td-login', '打开登录页，点「重新连接 AI」');
+  login.hidden = true;
+  const NEED_LOGIN = /登录|授权|重新连接|连接自己的/;
+  async function openLogin() {
+    try {
+      const reply = await chrome.runtime.sendMessage({ type: 'settings' });
+      if (!reply?.ok) throw Error();
+      say('登录好后回到这里，再点一次语言', 15000);
+    } catch {
+      say(chrome.runtime?.id ? '没能打开登录页，请点浏览器右上角的插件图标' : '插件已更新，请刷新 WhatsApp 网页', 15000);
+    }
+  }
   let statusTimer;
   function say(text, ms = 5000) {
     clearTimeout(statusTimer);
+    login.hidden = true;
     status.textContent = text;
     status.hidden = !text;
     if (text && ms) statusTimer = setTimeout(() => { status.hidden = true; }, ms);
@@ -292,7 +304,9 @@
       if (result?.mode !== mode || !result.output?.trim()) throw Error('没有收到完整结果，请重试。');
       output = result.output.trim();
     } catch (err) {
-      say(/fetch/i.test(err.message) ? '连不上本机翻译服务，请稍后重试' : err.message, 8000);
+      const offline = /fetch/i.test(err.message), expired = !offline && NEED_LOGIN.test(err.message);
+      say(offline ? '连不上本机翻译服务，请稍后重试' : err.message, expired ? 0 : 8000);
+      login.hidden = !expired;
       return done();
     }
     // 等待期间换了聊天或改了草稿：不覆盖，改用预览窗口让你复制

@@ -83,6 +83,9 @@
 .v2tk-task-tools { display:flex; flex-wrap:wrap; gap:2px; margin-top:2px; align-items:center }
 .v2tk-task-more { margin-top:4px; padding:6px 8px; border-radius:8px; background:var(--wash) }
 .v2tk-hint { margin-top:3px; font-size:12px }
+.v2tk-judge { margin:2px 0 4px }
+.v2tk-say { margin:8px 0 2px; padding:8px 10px; border-radius:8px; background:var(--wash); line-height:1.5; user-select:text; overflow-wrap:anywhere }
+.v2tk-say.is-off { color:var(--muted) }
 .v2tk-inline { display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; align-items:center }
 .v2tk-inline input { border:1px solid var(--edge); border-radius:6px; padding:1px 4px; background:var(--sheet); max-width:130px }
 .v2tk-review { display:flex; flex-wrap:wrap; gap:4px; align-items:center; padding:3px 0; color:var(--warn) }
@@ -113,3 +116,9 @@ textarea.v2tk-input { resize:vertical }
 }
 .v2tk-idle[hidden] { display:none }
 @media (prefers-color-scheme: dark) { .v2tk-idle { background:#17221f; color:#63e2b9; border-color:#3a5149 } }
+
+/* 客户业务和用车需求（1.29.0）：每一行都能点开看原话 */
+.v2tk-use { border:0; background:none; padding:0; text-align:left; color:inherit; font:inherit; cursor:pointer; white-space:normal; border-radius:4px }
+.v2tk-use:hover { text-decoration:underline; text-decoration-color:var(--edge); text-underline-offset:3px }
+.v2tk-use:focus-visible { outline:2px solid var(--brand); outline-offset:2px }
+.v2tk-use.is-check { color:var(--warn) }

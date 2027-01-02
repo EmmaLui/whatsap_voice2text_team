@@ -26,6 +26,11 @@
       });
       return run.done;
     }
+    // 复制建议这类动作用：重新核对一遍，并等所有还在路上的核对都回来，看到的一定是现在这位客户的最新内容
+    async function latest() {
+      await check();
+      while (checking) await checking.done;
+    }
     function clear(state) {
       core.token++;
       core.chat = '';
@@ -86,7 +91,7 @@
       if (value === undefined || value === null) core.drafts.delete(chat + '|' + key);
       else core.drafts.set(chat + '|' + key, value);
     };
-    return Object.assign(core, {check, apply, save, draft, setDraft});
+    return Object.assign(core, {check, latest, apply, save, draft, setDraft});
   }
   globalThis.v2tCardCore = {createCore, CHAT};
 })();

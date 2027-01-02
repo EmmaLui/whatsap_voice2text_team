@@ -1907,3 +1907,15 @@ textarea.input { height: auto; min-height: 56px; padding: 6px 8px; line-height: 
 .d-voice-item { padding: 6px 0; border-top: 1px solid var(--line); }
 .d-voice-item .mem-item-text { flex-basis: 100%; margin: 0; line-height: 1.5; }
 .d-voice-item .mem-input { flex-basis: 100%; }
+
+/* 客户业务与用车需求（1.29.0） */
+.us-value { border: 0; background: none; padding: 0; font: inherit; font-weight: 500; color: var(--text); text-align: left; cursor: pointer; word-break: break-word; }
+.us-value:hover { text-decoration: underline; text-underline-offset: 3px; }
+.us-value:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.us-src, .us-tools { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.us-tools { opacity: 0.55; }
+.pf-row:hover .us-tools, .pf-row:focus-within .us-tools { opacity: 1; }
+.us-evs { list-style: none; margin: 6px 0 2px; padding: 0 0 0 10px; border-left: 2px solid var(--line); display: grid; gap: 6px; font-size: 12px; color: var(--text-2); }
+.us-ev { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.us-ev q, .pf-sugg q { color: var(--text-2); overflow-wrap: anywhere; }
+.us-cases { flex-wrap: wrap; margin-bottom: 8px; }

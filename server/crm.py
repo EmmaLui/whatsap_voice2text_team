@@ -19,7 +19,7 @@ import threading
 import time
 
 if __package__:
-    from . import edition, grading, inquiry, memory, regrade, voices, workbench
+    from . import edition, grading, inquiry, memory, regrade, usecase, usejob, voices, workbench
     from .chatgpt import Problem
 else:
     import edition
@@ -27,6 +27,8 @@ else:
     import inquiry
     import memory
     import regrade
+    import usecase
+    import usejob
     import voices
     import workbench
     from chatgpt import Problem
@@ -180,7 +182,15 @@ class Book:
         self.bench = workbench.Bench(self.memory, here=here)
         self.regrade = regrade.Regrade(self)
         self.voices = voices.Voices(self)      # 客户语音补转、补学、重评
+        self.suite = None                      # 销售周报、历史补学、地推客户：只有个人版有（1.28.0）
+        if not edition.TEAM:
+            if __package__:
+                from . import suite
+            else:
+                import suite
+            self.suite = suite.Suite(self)
         self._recover()
+        self.uses = usejob.UseJob(self)        # 补识别用车需求（1.29.0）
 
     # —— 分级 v2 用的几个判断 ——
     def manual(self, chat):
@@ -371,7 +381,14 @@ class Book:
             except Exception as exc:                     # 记账失败不影响同步本身
                 import logging
                 logging.getLogger("whatsapp-voice2text").warning("工作台记账没完成：%s", type(exc).__name__)
-        return {"ok": True, "analyze": picks, "inquire": inquire, "courtesy": asks, "greeting": greet, "evidence": evidence, "voice": voice, "count": len(incoming), "skipped": skipped}
+        more = {}
+        if account and self.suite:
+            try:
+                more = self.suite.on_sync(account["id"], chats_copy, can_score)
+            except Exception as exc:
+                import logging
+                logging.getLogger("whatsapp-voice2text").warning("周报和地推的同步没完成：%s", type(exc).__name__)
+        return {**more, "ok": True, "analyze": picks, "inquire": inquire, "courtesy": asks, "greeting": greet, "evidence": evidence, "voice": voice, "count": len(incoming), "skipped": skipped}
 
     def _pick(self, now):
         """挑出客户有新消息、需要更新记忆的聊天。初始化任务进行中时不挑，免得同时读 WhatsApp。"""
@@ -739,6 +756,10 @@ class Book:
         self.memory.set_meta("job:" + account, job)
 
     def _job_running(self):
+        """历史初始化或补识别正在一位一位读 WhatsApp：别的自动分析先让一让。"""
+        return self._init_running() or self.uses.running()
+
+    def _init_running(self):
         account = self.account
         job = self._job(account["id"]) if account else None
         return bool(job and job["state"] == "running")
@@ -861,6 +882,8 @@ class Book:
                     raise Problem(edition.LOGIN)
                 if not queue:
                     raise Problem("这个范围里没有需要初始化的客户。")
+                if self.uses.running():
+                    raise Problem("正在补识别用车需求，请等它做完或先暂停。")
                 active = job and job["state"] in ("running", "paused") and (job["queue"] or job.get("current"))
                 if active and scope != "one":
                     raise Problem("还有一个初始化任务没做完，请先继续或结束它。")
@@ -1596,10 +1619,21 @@ class Book:
             ai = self.board_ai(rec)
             if rec.get("lead") and not rec.get("grade") or not ai.get("grade") and ai.get("reason"):
                 doc = dict(doc, grade=ai.get("grade", ""), reason=ai.get("reason", ""), question=ai.get("question", ""))
-        return dict(info, ok=True, account=account, doc=memory.public(doc, self.clock()), revisions=revisions,
+        shown = memory.public(doc, self.clock())
+        if shown:
+            shown["useCases"] = self.uses_view(rec, doc)
+        return dict(info, ok=True, account=account, doc=shown, revisions=revisions,
+                    useFields=usecase.LABELS, useChoices=usecase.CHOICES,
                     labels={"facts": memory.FACT_LABELS, "items": memory.ITEM_LABELS, "events": memory.EVENT_LABELS},
                     fields=memory.FACTS, choices={k: list(v) for k, v in memory.NORMALIZED.items()},
                     stages=STAGES, blockers=BLOCKERS)
+
+    def uses_view(self, rec, doc):
+        """客户业务和用车需求。还没回过自动接待的客户不给追问，免得反复催。"""
+        out = usecase.view(doc, silent=bool(self.ungraded(rec)))
+        if self.suite and doc and self.account:
+            self.suite.link_uses(self.account["id"], doc["chat"], out)      # 对得上的商机标出来（只有个人版有）
+        return out
 
     def memory_edit(self, req):
         """手动修改、补充、锁定、删除、撤销。人工内容优先级最高，AI 之后不会改它。"""
@@ -1772,10 +1806,13 @@ class Book:
         out = self.bench.board(account["id"], chats, synced, now, follows, self.memory.lights(account["id"]))
         # 激活列表里有超过 90 天的老客户：带上基本资料，看板上能显示名字
         out["account"] = account
+        if self.suite:
+            out["weekly"] = self.suite.alert(account["id"], now)      # 首页提醒：上周周报没定稿、没送到、有冲突
+            out["field"] = self.suite.field.known(account["id"])      # 哪些客户是地推客户：客户详情里才去读那份档案
         return out
 
-    def card(self, chat, account_id):
-        """聊天侧栏：只给当前这一位客户、对客能看的资料。账号对不上不给。"""
+    def card(self, chat, account_id, live=0):
+        """聊天侧栏：只给当前这一位客户、对客能看的资料。账号对不上不给。live：页面上看到的最后一条消息时间。"""
         if not isinstance(chat, str) or not CHAT_ID.fullmatch(chat):
             raise Problem("请求格式错误。")
         now = self.clock()
@@ -1791,7 +1828,13 @@ class Book:
         hold = self.bench.holds(account["id"], now).get(chat, 0)
         mem = self.memory.get(account["id"], chat)
         out = self.bench.card(account["id"], chat, rec, mem, now, follow(rec, now, hold))
+        out["uses"] = self.uses_view(rec, mem)
         out["voiceStale"] = self.voices.pending(account["id"], chat)
+        if self.suite:
+            out["field"] = self.suite.card(account["id"], chat, now, live)      # 地推客户的档案和建议；不是地推为空
+            if (out["field"] or {}).get("on"):
+                for c in out["uses"]["cases"]:
+                    c["ask"] = None                  # 地推客户用自己的那句建议，不追问拉货和运距
         return out
 
     def wb_post(self, req):
@@ -1878,6 +1921,8 @@ class Book:
                 continue
             row = follow(rec, now, holds.get(chat, 0))
             ai = _board_ai(rec, now)
+            if ai.get("question") and usecase.topic(ai["question"]) in ((lights.get(chat) or {}).get("answered") or ()):
+                ai = dict(ai, question="")             # 客户已经答过的，不再提示去问
             row.update({
                 "id": chat, "name": rec.get("name", ""), "phone": rec.get("phone", ""),
                 "saved": rec.get("saved", False), "country": rec.get("country", ""),
@@ -1923,7 +1968,7 @@ class Book:
                 "settings": settings, "intervals": INTERVALS, "chatgpt": can_score,
                 "stages": STAGES, "blockers": BLOCKERS, "coldDays": COLD_DAYS, "trackDays": TRACK_DAYS,
                 "inquiry": {"job": ijob, "today": inquiry.bj_day(now)}, "voice": voice,
-                "memory": {"account": account, "job": job, "enabled": settings["scoring"],
+                "memory": {"account": account, "job": job, "uses": self.uses.public(self.uses.get(account["id"])) if account else None, "enabled": settings["scoring"],
                            "limits": {"max": memory.INIT_MAX, "days": memory.INIT_DAYS, "batch": memory.BATCH,
                                       "batches": memory.MAX_BATCHES, "auto": memory.AUTO_MAX}}}
 

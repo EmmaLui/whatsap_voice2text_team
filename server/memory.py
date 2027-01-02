@@ -17,10 +17,11 @@ from datetime import datetime
 from pathlib import Path
 
 if __package__:
-    from . import edition
+    from . import edition, usecase
     from .chatgpt import Problem
 else:
     import edition
+    import usecase
     from chatgpt import Problem
 
 HOME = edition.DATA
@@ -159,12 +160,14 @@ signals：客户本人表达的购买意向依据，只看 role 为 customer 的
 - 寒暄、表情、只说 ok、广告自动带出的询车话都不算。同一句重复说不要重复写。
 offers：聊天里出现的具体价格。who：me（我方报价）、customer（客户预算或还价）、rival（客户转述的别家报价）；kind：quote、budget、counter、rival；item：车型或项目；amount：原文里的数字（只写数字和小数点，去掉千分位逗号）；currency：USD、CNY、EUR 等三位代码，原文没写清就留空；per：unit（每台）或 total（整单），看不出留空；qty：数量（整数，没有写 0）；terms：FOB、CFR、CIF 等，没有留空；port：港口，没有留空。币种、单价总价不清楚就留空，不要补全。
 
+""" + usecase.GUIDE + """
+
 language：客户常用的沟通语言，用中文写（如 英语、法语、斯瓦希里语），看不出来留空。
 禁止承诺、报价、索取付款、提供链接或联系方式，不得填写姓名、电话、邮箱或链接。
 
 数量上限：facts 最多 20 条，items 最多 20 条，quotes 最多 10 条，events 最多 15 条，tasks 最多 10 条，signals 最多 15 条，offers 最多 10 条，没有就给空数组。
 只返回一个 JSON 对象，不要说明或 Markdown，结构固定为：
-{"stage":"新询盘","summary":"","next":"","question":"","language":"","facts":[{"field":"vehicle","value":"","source":"customer","ref":"m1"}],"items":[{"kind":"concern","text":"","source":"customer","ref":"m1"}],"quotes":[{"item":"","price":"","terms":"","ref":"m1"}],"events":[{"kind":"inquiry","text":"","ref":"m1"}],"inquiry":{"first":{"level":"normal","reason":"","ref":"m1"},"now":{"level":"normal","reason":"","ref":"m1"}},"tasks":[{"owner":"me","kind":"promise","action":"","when":"","date":"","time":"","condition":"","replaces":"","ref":"m1"}],"signals":[{"kind":"vehicle","deal":"","text":"","when":"","ref":"m1"}],"offers":[{"who":"me","kind":"quote","item":"","amount":"","currency":"","per":"","qty":0,"terms":"","port":"","ref":"m1"}]}"""
+{"stage":"新询盘","summary":"","next":"","question":"","language":"","facts":[{"field":"vehicle","value":"","source":"customer","ref":"m1"}],"items":[{"kind":"concern","text":"","source":"customer","ref":"m1"}],"quotes":[{"item":"","price":"","terms":"","ref":"m1"}],"events":[{"kind":"inquiry","text":"","ref":"m1"}],"inquiry":{"first":{"level":"normal","reason":"","ref":"m1"},"now":{"level":"normal","reason":"","ref":"m1"}},"tasks":[{"owner":"me","kind":"promise","action":"","when":"","date":"","time":"","condition":"","replaces":"","ref":"m1"}],"signals":[{"kind":"vehicle","deal":"","text":"","when":"","ref":"m1"}],"offers":[{"who":"me","kind":"quote","item":"","amount":"","currency":"","per":"","qty":0,"terms":"","port":"","ref":"m1"}],"use_cases":[{"scope":"default","changes":[{"field":"cargo","op":"add","raw":"","ref":"m1"}]}]}"""
 
 INJECTION = re.compile(
     r"(?:ignore|disregard|override|forget|ignorez).{0,60}(?:instructions?|rules?|prompts?|consignes?)"
@@ -316,7 +319,7 @@ def compact(doc, limit=6000):
     events = [{"date": e.get("date", ""), "text": e["text"]} for e in doc["events"]]
     out = {"summary": (doc.get("summary") or {}).get("text", ""), "stage": (doc.get("stage") or {}).get("value", ""),
            "language": (doc.get("language") or {}).get("value", ""), "facts": facts, "items": items,
-           "quotes": quotes, "events": events[-25:]}
+           "quotes": quotes, "events": events[-25:], **usecase.brief(doc)}
     size = lambda: len(json.dumps(out, ensure_ascii=False))
     while size() > limit and out["events"]:
         out["events"] = out["events"][len(out["events"]) // 2 + 1:] if len(out["events"]) > 2 else []
@@ -391,19 +394,24 @@ def _list(result, key, keys, size):
     return value
 
 
-def parse_update(raw, refs):
-    """把模型原文变成核对过的更新。结构不对就整次作废；单条不合规的丢掉或降为 AI 推测。"""
+def _load(raw):
+    """模型原文 → JSON 对象。"""
     if not isinstance(raw, str) or len(raw) > 30000:
         raise Problem(INVALID)
     raw = raw.strip()
     if raw.startswith("```"):
         raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw)
     try:
-        result = json.loads(raw, object_pairs_hook=_unique)
+        return json.loads(raw, object_pairs_hook=_unique)
     except (ValueError, RecursionError):
         raise Problem(INVALID) from None
+
+
+def parse_update(raw, refs, talk=None):
+    """把模型原文变成核对过的更新。结构不对就整次作废；单条不合规的丢掉或降为 AI 推测。"""
+    result = _load(raw)
     keys = {"stage", "summary", "next", "question", "language", "facts", "items", "quotes", "events"}
-    if not isinstance(result, dict) or set(result) - {"inquiry", "tasks", "signals", "offers", "grade", "reason"} != keys \
+    if not isinstance(result, dict) or set(result) - {"inquiry", "tasks", "signals", "offers", "grade", "reason", "use_cases"} != keys \
             or result["stage"] not in STAGES:
         raise Problem(INVALID)
     # 等级由 grading.py 单独判断：模型就算写了等级也不用
@@ -414,6 +422,9 @@ def parse_update(raw, refs):
            "inquiry": _inquiry(result.get("inquiry"), refs),
            "tasks": _tasks(result.get("tasks"), refs), "signals": _signals(result.get("signals"), refs),
            "offers": _offers(result.get("offers"), refs)}
+    # 用车需求：旧格式没有这一项也照常；里面的坏数据逐条隔离，不影响整批
+    out["uses"], bad = usecase.parse(result.get("use_cases"), refs, talk, mask)
+    out["dropped"] += bad
     if len(re.findall(r"[?？؟]", out["question"])) > 1 or re.search(r"\d{7,}", out["question"]):
         out["question"] = ""
 
@@ -448,7 +459,7 @@ def parse_update(raw, refs):
             else:
                 out["dropped"] += 1
                 continue
-        if source not in FACT_SOURCES[field]:
+        if source not in FACT_SOURCES[field] or line and not usecase.fact_ok(field, value, line["text"]):
             out["dropped"] += 1
             continue
         out["facts"].append({"field": field, "value": value, "source": source, "line": line})
@@ -590,11 +601,9 @@ def _cap(items, size):
     del items[:max(0, len(items) - size)]
 
 
-def merge(doc, upd, now):
+def merge(doc, upd, now, talk=None):
     """把一次分析结果合并进档案。不删除已有信息；人工内容和锁定的字段不动。"""
-    doc = copy.deepcopy(doc)
-    if upd["question"] or not doc.get("question"):
-        doc["question"] = upd["question"]
+    before, doc = doc, copy.deepcopy(doc)
     for key, value in (("summary", upd["summary"]), ("next", upd["next"])):
         cur = doc.get(key) or {}
         if value and not cur.get("locked"):
@@ -626,7 +635,9 @@ def merge(doc, upd, now):
                     cur.pop("unsure", None)
             continue
         if cur.get("locked") or cur["source"] == "manual":
-            # 人工确认或锁定的不改，新发现放进「AI 建议」给你看
+            # 人工确认或锁定的不改，新发现放进「AI 建议」给你看；忽略过的同一个说法不再弹
+            if _norm(value) in cur.get("dismissed", []):
+                continue
             sugg = dict(_src(line, f["source"]), field=field, value=value, at=now, id=_key(field, value))
             doc["suggestions"] = [s for s in doc["suggestions"] if s["id"] != sugg["id"]] + [sugg]
             _cap(doc["suggestions"], CAPS["suggestions"])
@@ -683,6 +694,8 @@ def merge(doc, upd, now):
         extra = len(doc["events"]) - CAPS["events"]
         others = [x for x in doc["events"] if x["kind"] == "other"][:extra]
         doc["events"] = [x for x in doc["events"] if x not in others][-CAPS["events"]:]
+    usecase.merge(doc, upd.get("uses") or [], now, before, talk=talk)
+    usecase.settle(doc, upd["question"], talk or ())       # 这次说不用再问、或客户已经答过的，旧问题清掉
     return doc
 
 
@@ -709,6 +722,7 @@ def forget_refs(doc, ids):
     for key in ("quotes", "events"):
         doc[key] = [x for x in doc[key] if not mine(x)]
     doc["suggestions"] = [x for x in doc["suggestions"] if x.get("ref") not in ids]
+    usecase.forget_refs(doc, ids)
     return doc
 
 
@@ -777,6 +791,9 @@ def reset_for_init(doc):
         if (doc.get(key) or {}).get("locked"):
             fresh[key] = copy.deepcopy(doc[key])
     fresh["removed"] = list(doc.get("removed", []))
+    uses = usecase.keep_manual(doc.get("uses"))
+    if uses:
+        fresh["uses"] = uses
     fresh["grade"], fresh["reason"] = doc.get("grade", ""), doc.get("reason", "")   # 旧等级留着，等重新评过再换
     return fresh
 
@@ -816,14 +833,15 @@ def from_legacy(account, chat, ai):
 def has_content(doc):
     return bool(doc and (doc.get("grade") or any(f.get("value") for f in doc["facts"].values())
                          or any(doc["items"].values()) or doc["quotes"] or doc["events"]
-                         or (doc.get("summary") or {}).get("text")))
+                         or (doc.get("summary") or {}).get("text") or usecase.has(doc)))
 
 
 def public(doc, now=None):
     """给看板的完整档案：去掉内部用的已读消息编号清单。"""
     if not doc:
         return None
-    out = {k: v for k, v in doc.items() if k not in ("seen", "removed")}
+    out = {k: v for k, v in doc.items() if k not in ("seen", "removed", "uses", "quiet")}
+    out["useCases"] = usecase.view(doc)
     out["seenCount"] = len(doc.get("seen", []))
     out["facts"] = {k: dict(f, stale=True) if stale(k, f, now or int(time.time() * 1000)) else f for k, f in doc["facts"].items()}
     return out
@@ -838,7 +856,7 @@ def light(doc):
             "language": (doc.get("language") or {}).get("value", ""), "updated": doc.get("updated", 0),
             "coverage": doc.get("coverage"), "legacy": doc.get("legacy", False),
             "suggestions": len(doc.get("suggestions", [])), "aiBlockers": blockers[-3:],
-            "quotes": len(doc["quotes"]), "lastQuote": (doc["quotes"][-1]["price"] if doc["quotes"] else "")}
+            "answered": usecase.answered(doc), "quotes": len(doc["quotes"]), "lastQuote": (doc["quotes"][-1]["price"] if doc["quotes"] else "")}
 
 
 # —— 你在看板上手动改 ——
@@ -846,6 +864,11 @@ def edit(doc, req, now):
     """手动修改、补充、锁定、删除。返回改过的档案。人工内容优先级最高。"""
     doc = copy.deepcopy(doc)
     op = req.get("op")
+    if isinstance(op, str) and op.startswith("use_"):
+        usecase.edit(doc, req, now)
+        usecase.settle(doc)
+        doc["edited"] = now
+        return doc
     removed = doc.setdefault("removed", [])
     if op in ("set", "clear", "lock", "unlock"):
         field = req.get("field")
@@ -881,6 +904,8 @@ def edit(doc, req, now):
                 cur["locked"] = op == "lock"
             doc["suggestions"] = [s for s in doc["suggestions"] if s["field"] != field] if op != "unlock" \
                 else doc["suggestions"]
+            if op in ("set", "clear"):
+                usecase.fact_edited(doc, field, now)
         elif field in SCALARS or field == "language":
             if op == "set":
                 value = _clean(req.get("value"), 120)
@@ -959,6 +984,10 @@ def edit(doc, req, now):
         if not sugg:
             raise Problem("这条建议已经不在了，请刷新。")
         doc["suggestions"].remove(sugg)
+        cur = doc["facts"].get(sugg["field"])
+        if op == "dismiss" and cur:
+            cur["dismissed"] = [d for d in cur.get("dismissed", []) if d != _norm(sugg["value"])] + [_norm(sugg["value"])]
+            _cap(cur["dismissed"], CAPS["dismissed"])
         if op == "accept":
             cur = doc["facts"].get(sugg["field"]) or {}
             history = list(cur.get("history", []))
@@ -969,6 +998,7 @@ def edit(doc, req, now):
             doc["facts"][sugg["field"]] = {"value": sugg["value"], "source": sugg["source"], "date": sugg["date"],
                                            "t": sugg["t"], "ref": sugg["ref"], "at": now, "locked": True,
                                            "history": history}
+            usecase.fact_edited(doc, sugg["field"], now)
     else:
         raise Problem("请求格式错误。")
     doc["edited"] = now
@@ -1122,8 +1152,9 @@ def analyze(doc, lines, context, complete, now, on_batch=None, first_day="", inq
         text, refs = model_input(doc, chunk, previous, now, first_day, zone)
         raw = complete(text, INSTRUCTIONS)
         calls += 1
-        upd = parse_update(raw, refs)
-        doc = merge(doc, upd, now)
+        talk = list(previous) + list(chunk)
+        upd = parse_update(raw, refs, talk)
+        doc = merge(doc, upd, now, talk)
         if bench is not None:
             # 承诺、意向依据、报价另存工作台（不进记忆文本，也不再交给模型）
             for key in ("tasks", "signals", "offers"):
@@ -1140,6 +1171,27 @@ def analyze(doc, lines, context, complete, now, on_batch=None, first_day="", inq
         previous = chunk
     doc["runs"] = doc.get("runs", 0) + 1
     doc["legacy"] = False
+    return doc, calls
+
+
+def fill(doc, lines, context, complete, now, batch, on_batch=None, zone=None):
+    """补识别：只补客户业务和用车需求。不动等级、阶段、摘要、下一步、报价、事件，也不记「已看过」。返回（档案, 调用次数）。"""
+    calls, previous, chunks = 0, list(context), batches(lines)
+    doc = copy.deepcopy(doc)
+    for i, chunk in enumerate(chunks):
+        if on_batch:
+            on_batch(i, len(chunks))
+        if not any(INJECTION.search(line["text"]) for line in chunk) and any(line["role"] == "customer" for line in chunk):
+            text, refs = model_input(doc, chunk, previous, now, "", zone)
+            result = _load(complete(text, usecase.ONLY_INSTRUCTIONS))
+            calls += 1
+            if not isinstance(result, dict) or not isinstance(result.get("use_cases"), list):
+                raise Problem(INVALID)
+            talk = list(previous) + list(chunk)
+            groups, _ = usecase.parse(result["use_cases"], refs, talk, mask)
+            usecase.merge(doc, groups, now, batch=batch, talk=talk)
+            usecase.settle(doc, None, talk)
+        previous = chunk
     return doc, calls
 
 

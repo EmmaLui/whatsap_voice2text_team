@@ -131,7 +131,7 @@ async function albumPage(req) {
   const mine = m => m.id?.fromMe ?? m.fromMe;
   try {
     // 只调用一次发送；结果不确定时停下，不自动重发，避免客户收到重复图片。
-    const options = { addEvenWhilePreparing: false };
+    const options = { addEvenWhilePreparing: false, ...(req.caption ? { caption: req.caption } : {}) };
     const send = prepared.sendToChat.length === 1 ? prepared.sendToChat({ chat, options }) : prepared.sendToChat(chat, options);
     const result = await limit(send, 30000);
     let confirmed = result?.messageSendResult === 'OK';

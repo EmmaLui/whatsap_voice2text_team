@@ -474,7 +474,7 @@
 
   function memorySections(row, ctx) {
     const parts = [summarySection(row, ctx)];
-    if (ctx.mem?.data) parts.push(profileSection(row, ctx));
+    if (ctx.mem?.data) parts.push(...[profileSection(row, ctx), CRM.uses?.section(row, ctx)].filter(Boolean));
     return parts;
   }
   function memoryDetailSections(row, ctx) {
@@ -547,6 +547,9 @@
       }
     }
     box.append(init);
+
+    const uses = CRM.uses?.panel(ctx);
+    if (uses) box.append(uses);
 
     if (ctx.voice) box.append(voicePanel(ctx.voice, ctx));
 
@@ -692,5 +695,6 @@
   }
 
   CRM.memory = {summarySection, profileSection, quotesSection, pointsSection, eventsSection, blockerHints,
-    memorySections, memoryDetailSections, renderMemoryPanel, jobBadge, status, coverage, mui};
+    memorySections, memoryDetailSections, renderMemoryPanel, jobBadge, status, coverage, mui,
+    helpers:{section, srcTag, tool, editor, shortDay}};
 })();

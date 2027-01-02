@@ -143,6 +143,12 @@
     follow:(it, now, row) => (M.statusInfo(row, now, {}).kind === 'overdue' ? '跟进已逾期 ' : '今天该跟进 ') + '· ' + (row.reason === 'hold' ? '客户约的联系日到了' :
       row.reason === 'date' ? '你预约的日期' : '按等级节奏'),
   };
+  // 周一开会前还没弄好的周报：没定稿、没送到、有冲突（1.28.0）
+  function weeklyAlert(w, ctx) {
+    const box = CRM.kit.line('alert', '上周的销售周报（' + w.label + '）还要处理：' + w.text.join('；'), 'is-warn');
+    box.append(button('去处理', () => { CRM.reports.open(w.week); ctx.go('reports'); }, 'btn btn-sm'));
+    return box;
+  }
   function renderHome(root, ctx) {
     const {rows, wb, now} = ctx;
     const frag = [];
@@ -158,6 +164,7 @@
     head.append(title);
     if (ctx.syncNow) head.append(button('立即同步', () => ctx.syncNow(), 'btn btn-sm', {icon:'refresh', title:'马上从 WhatsApp 网页版读一遍聊天列表（不发消息、不标已读）'}));
     frag.push(head);
+    if (wb?.weekly && CRM.reports) frag.push(weeklyAlert(wb.weekly, ctx));
     if (!wb) frag.push(note(ctx.wbError ? '工作台数据没读到（' + ctx.wbError + '），承诺和复盘暂时显示「—」。' : '正在读取工作台数据…', 'wb-warn'));
 
     // 四个数
@@ -476,7 +483,9 @@
     return box;
   }
   function detailSections(row, ctx) {
-    return [tasksBlock(row, ctx), intentBlock(row, ctx), quotesBlock(row, ctx)];
+    // 1.28.0：地推客户的背调放最上面，商机放在报价前面。本机服务有这两块时才读
+    const more = !!ctx.wb?.field;
+    return [more && CRM.field?.section(row, ctx), tasksBlock(row, ctx), intentBlock(row, ctx), more && CRM.deals?.section(row, ctx), quotesBlock(row, ctx)].filter(Boolean);
   }
 
   // ———————————————— 报价与利润 ————————————————

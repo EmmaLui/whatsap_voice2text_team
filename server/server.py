@@ -366,6 +366,20 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _reply(self, out):
+        """周报、地推这些页面的回答：普通数据，或者一份要下载的 Excel。"""
+        if isinstance(out, dict):
+            return self._json(200, out)
+        self.send_response(200)
+        self.send_header("Content-Type", out.mime)
+        self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(out.name))
+        self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(out.data)))
+        self.end_headers()
+        self.wfile.write(out.data)
+
     def _redirect(self, url):
         self.send_response(303)
         self.send_header("Cache-Control", "no-store")
@@ -379,7 +393,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "forbidden"})
         if self.path == "/health":
             return self._json(200, {"ok": True, "model": ASR_NAME, "voice": self._voice(),
-                                    "translator": "Google", "optional": edition.AI, "version": "1.26.1",
+                                    "translator": "Google", "optional": edition.AI, "version": "1.29.0",
                                     "app": edition.NAME})
         gpt = self.server.chatgpt
         if self.path == "/settings":
@@ -421,14 +435,24 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/crm/wb":
             # 个人销售工作台：承诺、报价（对客字段）、意向、激活、今日复盘。只读本机，不调用 ChatGPT
             return self._json(200, self.server.book.wb_data())
+        suite = self.server.book.suite
+        if suite and suite.handles(self.path):
+            # 销售周报、商机、历史补学、地推客户（1.28.0，只有个人版有）
+            try:
+                return self._reply(suite.get(self.path, self._can_score()))
+            except Problem as exc:
+                return self._json(400, {"error": str(exc)})
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                log.error("读取没完成 %s：%s", self.path.partition("?")[0], type(exc).__name__)
+                return self._json(500, {"error": "读取没有完成，请重试。"})
         match = re.fullmatch(r"/crm/voice\?chat=(\d{5,24})%40(c\.us|lid)", self.path)
         if match:
             return self._json(200, self.server.book.voices.detail(match.group(1) + "@" + match.group(2)))
-        match = re.fullmatch(r"/crm/card\?chat=(\d{5,24})%40(c\.us|lid)&account=([a-f0-9]{16})", self.path)
+        match = re.fullmatch(r"/crm/card\?chat=(\d{5,24})%40(c\.us|lid)&account=([a-f0-9]{16})(?:&live=(\d{1,15}))?", self.path)
         if match:
             # 聊天侧栏：只给当前这一位客户的对客资料
             try:
-                return self._json(200, self.server.book.card(match.group(1) + "@" + match.group(2), match.group(3)))
+                return self._json(200, self.server.book.card(match.group(1) + "@" + match.group(2), match.group(3), int(match.group(4) or 0)))
             except Problem as exc:
                 return self._json(400, {"error": str(exc)})
         match = re.fullmatch(r"/crm/inquiries\?from=(\d{4}-\d{2}-\d{2})&to=(\d{4}-\d{2}-\d{2})", self.path)
@@ -485,8 +509,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "请从 WhatsApp 插件打开客户看板。"})
         limit = (MAX_BYTES if audio else 24 * 1024 * 1024 if self.path == "/crm/voice/audio" else
                  8 * 1024 * 1024 if self.path == "/crm/voice/scan" else albums.MAX_IMAGE if upload else
-                 MAX_SYNC if self.path in ("/crm/sync", "/crm/memory/feed", "/crm/inquiry/feed", "/crm/avatars", "/crm/ad-spend", "/crm/courtesy", "/crm/regrade/feed", "/crm/voice/lead")
-                 or self.path == "/regrade/op"
+                 MAX_SYNC if self.path in ("/crm/sync", "/crm/memory/feed", "/crm/uses/feed", "/crm/inquiry/feed", "/crm/avatars", "/crm/ad-spend", "/crm/courtesy", "/crm/regrade/feed", "/crm/voice/lead")
+                 or self.path == "/regrade/op" or board and self.server.book.suite and self.path in self.server.book.suite.BIG
                  else 128000)
         if not 0 <= size <= limit or ((audio or upload) and not size):
             return self._json(400, {"error": "数据大小无效"})
@@ -656,6 +680,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, book.update(req))
             if self.path == "/crm/memory/job":
                 return self._json(200, book.job(req, self._can_score()))
+            if self.path == "/crm/uses/job":
+                result = book.uses.op(req, self._can_score())
+                if req.get("action") not in ("status", "next", "estimate"):
+                    log.info("补识别用车需求：%s", req.get("action"))
+                return self._json(200, result)
+            if self.path == "/crm/uses/feed":
+                pid = self._active_profile()
+                if not pid:
+                    return self._json(401, {"error": edition.LOGIN})
+                gpt = self.server.chatgpt
+                book.uses.feed(req, lambda t, ins: gpt._complete(t, pid, ins)[0])
+                return self._json(202, {"ok": True})
             if self.path == "/crm/memory/edit":
                 return self._json(200, book.memory_edit(req))
             if self.path == "/crm/inquiry/job":
@@ -696,6 +732,10 @@ class Handler(BaseHTTPRequestHandler):
                 result = book.wb_post(req)
                 log.info("工作台：%s %s", req.get("kind"), req.get("op"))
                 return self._json(200, result)
+            if book.suite and book.suite.handles(self.path):
+                # 销售周报、商机、历史补学、地推客户：写请求都要带 WhatsApp 账号，对不上就不执行
+                pid, gpt = self._active_profile(), self.server.chatgpt
+                return self._reply(book.suite.post(self.path, req, (lambda t, ins: gpt._complete(t, pid, ins)[0]) if pid else None))
             if self.path == "/crm/score":
                 return self._json(410, {"error": "插件版本旧了，请在 Chrome 扩展程序页面重新加载 WhatsApp 插件。"})
             if self.path == "/crm/greeting":
@@ -791,6 +831,8 @@ def main(argv):
     server.jobs = Jobs(asr)
     server.chatgpt = Translator() if edition.TEAM else ChatGPT()
     server.book = crm.Book()
+    if server.book.suite:
+        server.book.suite.start()           # 到点生成周报、送达；关机漏掉的，启动后补
     log.info("本机语音服务已就绪")
     if edition.TEAM:
         print("助手已启动，请保持本窗口打开。停止服务请按 Ctrl+C。", flush=True)

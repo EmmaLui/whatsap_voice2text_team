@@ -25,7 +25,7 @@
   font-size:13px;
   flex-wrap:wrap;
 }
-.v2td-bar .v2td-brand { padding:0 11px 0 7px; color:var(--brand); font-weight:600; border-right:1px solid var(--edge); margin-right:3px }
+.v2td-bar .v2td-brand { padding:0 11px 0 7px; border-radius:0; color:var(--brand); font-weight:600; border-right:1px solid var(--edge); margin-right:3px }
 .v2td-bar button, .v2td-dialog button {
   font:inherit; color:inherit; cursor:pointer; padding:5px 10px; border:0;
   border-radius:12px; background:transparent; text-align:center; white-space:nowrap;
@@ -78,3 +78,5 @@ dialog.v2td-dialog > .v2td-head {
   position:sticky; top:-24px; z-index:3; background:var(--sheet);
   margin:-24px -24px 0; padding:20px 24px 12px;
 }
+.v2td-bar button.v2td-login { background:var(--brand); color:var(--sheet); font-weight:600 }
+.v2td-bar button.v2td-login:hover { background:var(--brand); color:var(--sheet); opacity:.88 }
